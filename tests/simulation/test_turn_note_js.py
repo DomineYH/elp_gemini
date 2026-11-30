@@ -1,4 +1,4 @@
-"""1:1 창 안의 남은 발화·상한 안내와 1:1 '말하기' 버튼의 꺼진 모양 (#408)."""
+"""1:1 창 안의 안내 줄과 1:1 '말하기' 버튼의 꺼진 모양 (#408). 발화 횟수는 버튼을 끄지 않는다 (#495)."""
 
 import json
 import re
@@ -10,7 +10,6 @@ import pytest
 
 TEMPLATE = Path("app/templates/user/simulation.html")
 CSS = Path("app/static/css/tailwind.css")
-LIMIT = "상한에 도달했습니다. 수업을 종료하고 피드백을 받으세요."
 
 _node = pytest.mark.skipif(shutil.which("node") is None, reason="node 필요")
 
@@ -43,7 +42,8 @@ function phaseUtterances() { return entered ? [1] : []; }
 let busy = false, dmPersona = null, state = null;
 function snap() {
     return {
-        turnNote: $("turnNote").textContent, dmTurnNote: $("dmTurnNote").textContent,
+        dmTurnNote: $("dmTurnNote").textContent,
+        tInput: tInput.disabled, tSend: $("tSend").disabled, hintBtn: $("hintBtn").disabled,
         dmInput: dmInput.disabled, dmSubmit: dmSubmit.disabled,
         feedTop: dmFeed.scrollTop, feedHeight: dmFeed.scrollHeight,
     };
@@ -58,13 +58,17 @@ def _fn(name: str) -> str:
     return m.group(0)
 
 
-def _run(status: str, left: int, busy: bool, dm: bool, then: str = "") -> dict:
+def _run(
+    status: str,
+    used: int,
+    busy: bool,
+    dm: bool,
+    then: str = "",
+    entered: bool = True,
+    text: str = "",
+) -> dict:
     state = {
-        "session": {
-            "status": status,
-            "teacher_turns_max": 40,
-            "teacher_turns_used": 40 - left,
-        },
+        "session": {"status": status, "teacher_turns_used": used},
         "agreement": {"all_agreed": False},
     }
     script = (
@@ -73,6 +77,7 @@ def _run(status: str, left: int, busy: bool, dm: bool, then: str = "") -> dict:
         + "\n"
         + _fn("closeDM")
         + f"\nstate = {json.dumps(state)}; busy = {json.dumps(busy)};"
+        + f" entered = {json.dumps(entered)}; statusText = {json.dumps(text)};"
         + f" dmPersona = {json.dumps({'id': 1} if dm else None)};\n"
         + f"syncControls();\n{then}\nconsole.log(JSON.stringify(snap()));"
     )
@@ -82,41 +87,46 @@ def _run(status: str, left: int, busy: bool, dm: bool, then: str = "") -> dict:
     return json.loads(res.stdout)
 
 
+CONTROLS = ("tInput", "tSend", "dmInput", "dmSubmit", "hintBtn")
+
+
+@_node
+@pytest.mark.parametrize("used", [0, 39, 40, 41, 1000])
+@pytest.mark.parametrize("dm", [False, True])
+def test_turn_count_never_disables_controls_or_adds_a_note(used, dm):
+    out = _run("running", used, False, dm)
+    assert [k for k in CONTROLS if out[k]] == []
+    assert out["dmTurnNote"] == ""
+
+
 @_node
 @pytest.mark.parametrize(
-    ("status", "left", "busy", "dm", "then", "turn_note", "dm_note"),
+    ("status", "busy", "entered", "off"),
     [
-        ("running", 6, False, True, "", "", ""),
-        ("running", 5, False, False, "", "남은 발화 5회", ""),
-        ("running", 5, False, True, "", "", "남은 발화 5회"),
-        ("running", 1, False, True, "", "", "남은 발화 1회"),
-        ("running", 0, False, True, "", "", LIMIT),
-        ("running", 0, False, False, "", LIMIT, ""),
-        ("running", 0, False, True, "closeDM();", LIMIT, ""),
-        ("running", 3, True, True, "", "", "남은 발화 3회"),
-        ("finished", 0, False, True, "", "", ""),
-        ("finished", 0, False, False, "", "", ""),
+        # 기다리는 중·진입 전: 말하기만 꺼지고 지도안 발문 버튼은 켜져 있다
+        ("running", True, True, CONTROLS[:4]),
+        ("running", False, False, CONTROLS[:4]),
+        ("finished", False, True, CONTROLS),
     ],
 )
-def test_turn_note_goes_to_open_window_only(
-    status, left, busy, dm, then, turn_note, dm_note
+def test_busy_entry_and_finished_still_disable_controls(
+    status, busy, entered, off
 ):
-    out = _run(status, left, busy, dm, then)
-    assert (out["turnNote"], out["dmTurnNote"]) == (turn_note, dm_note)
-    # 두 줄에 함께 글이 들면 스크린 리더가 같은 안내를 두 번 읽는다
-    assert not (out["turnNote"] and out["dmTurnNote"])
+    out = _run(status, 40, busy, True, entered=entered)
+    assert tuple(k for k in CONTROLS if out[k]) == off
+
+
+def test_template_has_no_turn_limit_text():
+    src = TEMPLATE.read_text(encoding="utf-8")
+    for gone in ("남은 발화", "상한", "teacher_turns_max", 'id="turnNote"'):
+        assert gone not in src
 
 
 @_node
-def test_limit_with_window_open_disables_dm_input_and_submit():
-    out = _run("running", 0, False, True)
-    assert out["dmInput"] is True and out["dmSubmit"] is True
-
-
-@_node
-@pytest.mark.parametrize("left", [6, 5, 1, 0])
-def test_open_window_feed_stays_at_bottom_after_note(left):
-    out = _run("running", left, False, True)
+@pytest.mark.parametrize("text", ["", "요청을 처리하지 못했습니다."])
+def test_open_window_feed_stays_at_bottom_after_note(text):
+    out = _run("running", 40, False, True, text=text)
+    assert out["dmTurnNote"] == text
     assert out["feedTop"] == out["feedHeight"]
 
 
@@ -127,7 +137,7 @@ def test_open_window_feed_stays_at_bottom_after_note(left):
     ids=["closed", "closeDM"],
 )
 def test_closed_window_leaves_feed_scroll_alone(dm, then):
-    out = _run("running", 0, False, dm, then)
+    out = _run("running", 40, False, dm, then)
     assert out["feedTop"] == 0
 
 
@@ -143,11 +153,6 @@ def test_dm_turn_note_is_status_line_before_dm_form():
     assert m, "#dmModal 안에 #dmTurnNote가 없음"
     assert 'role="status"' in m.group(0)
     assert m.start() < modal.index('<form id="dmForm"')
-    src = TEMPLATE.read_text(encoding="utf-8")
-    assert (
-        '<p id="turnNote" class="container mx-auto max-w-3xl note mt-1 text-center"'
-        ' role="status"></p>' in src
-    )
 
 
 def test_dm_submit_classes_match_tsend():

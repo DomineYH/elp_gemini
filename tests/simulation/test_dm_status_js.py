@@ -14,7 +14,6 @@ import pytest
 
 TEMPLATE = Path("app/templates/user/simulation.html")
 CSS = Path("app/static/css/tailwind.css")
-LIMIT = "상한에 도달했습니다. 수업을 종료하고 피드백을 받으세요."
 Q429 = "AI 사용량이 잠시 한도에 도달했습니다. 잠시 후 다시 시도해 주세요."
 Q503 = "AI 모델이 혼잡합니다. 잠시 후 다시 시도해 주세요."
 FINISHED = "이미 끝난 시뮬레이션입니다."
@@ -117,7 +116,7 @@ const deferred = () => { let go; const p = new Promise(r => (go = r)); const f =
 const AGREE = { agreed_persona_ids: [], pledged_persona_ids: [], understanding: { 1: 40, 2: 55 }, count: 0, total: 2, all_agreed: false };
 function state(used = 10, entered = true) {
     return {
-        session: { status: "running", current_phase_idx: 0, teacher_turns_max: 40, teacher_turns_used: used },
+        session: { status: "running", current_phase_idx: 0, teacher_turns_used: used },
         phases: [{ idx: 0, name: "도입", teacher_prompt: "발문", minutes: 5 }, { idx: 1, name: "전개", teacher_prompt: "발문2" }],
         personas: [1, 2].map(id => ({ id, display_name: id === 1 ? "채원" : "지호", color_key: "c" + id,
             adapted_level: "부분 도달", adapted_profile: { behavior_summary: "" } })),
@@ -143,7 +142,6 @@ function snap(env) {
     return {
         open: !$("dmModal").classList.contains("hidden"),
         simStatus: $("simStatus").textContent,
-        turnNote: $("turnNote").textContent,
         dmTurnNote: $("dmTurnNote").textContent,
         box: box.classList.contains("hidden") ? "hidden" :
             btn.textContent + (btn.disabled ? " off" : " on") + " @" + box.beforeId +
@@ -188,12 +186,6 @@ const CLOSE = {
     env = await boot(); openSeat(env);
     await dmSubmit(env, TEXT, err(409, "SESSION_FINISHED", __FINISHED__));
     out.finished = snap(env);
-
-    env = await boot(state(37)); openSeat(env);
-    await dmSubmit(env, TEXT, err(409, "TURN_LIMIT", __LIMIT__));
-    out.limit409 = snap(env);
-    await dmSubmit(env, "다시 보낸 글", turn("다시 보낸 글", 1, 38));
-    out.limit409_then_ok = snap(env);
 
     env = await boot(state(37)); openSeat(env);
     await dmSubmit(env, TEXT, err(429, "RESOURCE_EXHAUSTED", __Q429__, RA));
@@ -368,9 +360,6 @@ const CLOSE = {
     CLOSE.button(env); openSeat(env);
     out.s416_fin_dm_reopen = view(env);
 
-    env = await stale(state(37), false, sayT, err(409, "TURN_LIMIT", __LIMIT__), resp(200, state(40)));
-    out.s416_limit = view(env);
-
     const other = state(11);
     other.utterances.push(T(10, 0, "다른 탭 발화"), S(11, 0, 1, "네 선생님"), S(12, 0, 2, "네 선생님"));
     env = await stale(state(), false, sayT, err(409, "CONFLICT_RETRY", CONFLICT), resp(200, other));
@@ -459,7 +448,7 @@ const CLOSE = {
         return e;
     }
     const FAILS415 = {
-        SESSION_FINISHED: FIN409, TURN_LIMIT: () => err(409, "TURN_LIMIT", __LIMIT__),
+        SESSION_FINISHED: FIN409,
         CONFLICT_RETRY: () => err(409, "CONFLICT_RETRY", CONFLICT),
         PHASE_NOT_ENTERED: () => err(409, "PHASE_NOT_ENTERED", NOT_ENTERED),
         net: () => netfail, 500: () => resp(500, { detail: "x" }), 502: () => resp(502, "HTML"),
@@ -483,15 +472,11 @@ const CLOSE = {
         out[`s415_${form}_200`] = v415(env);
     }
 
-    // 409 뒤 입력칸이 꺼짐(끝난 세션·상한, #416): 꺼진 칸에 글이 보인다
+    // 409 뒤 입력칸이 꺼짐(끝난 세션, #416): 꺼진 칸에 글이 보인다
     env = await stale(state(), false, sayT, FIN409(), resp(200, FIN()));
     out.s415_fin_t = v415(env);
     env = await stale(state(), true, sayDM, FIN409(), resp(200, FIN()));
     out.s415_fin_dm = v415(env);
-    env = await stale(state(37), false, sayT, err(409, "TURN_LIMIT", __LIMIT__), resp(200, state(40)));
-    out.s415_limit_t = v415(env);
-    env = await stale(state(37), true, sayDM, err(409, "TURN_LIMIT", __LIMIT__), resp(200, state(40)));
-    out.s415_limit_dm = v415(env);
 
     // 409 뒤 다른 탭에서 장면이 넘어가 있음: 켜진 칸의 글을 그대로 다시 보낸다
     env = await stale(state(), false, sayT, err(409, "CONFLICT_RETRY", CONFLICT), resp(200, SCENE2()));
@@ -930,7 +915,6 @@ def out() -> dict:
     )
     for name, text in [
         ("FINISHED", FINISHED),
-        ("LIMIT", LIMIT),
         ("Q429", Q429),
         ("Q503", Q503),
     ]:
@@ -958,16 +942,6 @@ def test_409_in_window_shows_server_message_inside(out):
 
 
 @_node
-def test_error_comes_before_turns_left_then_clears(out):
-    # 이 탭은 남은 3회지만 오류 문구가 먼저다
-    assert (out["limit409"]["dmTurnNote"], out["limit409"]["turnNote"]) == (
-        LIMIT,
-        "",
-    )
-    assert out["limit409_then_ok"]["dmTurnNote"] == "남은 발화 2회"
-
-
-@_node
 def test_429_in_window_moves_retry_box_inside(out):
     assert out["r429"]["dmTurnNote"] == Q429
     assert out["r429"]["box"] == "다시 시도 (30초) off @dmForm px-3"
@@ -978,7 +952,7 @@ def test_429_in_window_moves_retry_box_inside(out):
 def test_retry_inside_window_resends_same_body(out):
     s = out["r429_retry"]
     assert s["POST"] == [SAY, SAY]
-    assert s["box"] == "hidden" and s["dmTurnNote"] in ("", "남은 발화 2회")
+    assert s["box"] == "hidden" and s["dmTurnNote"] == ""
 
 
 @_node
@@ -1034,7 +1008,6 @@ def test_init_get_failure_writes_main_status(out):
 def test_one_filled_line_and_feed_at_bottom_in_every_state(out):
     for name, s in out.items():
         if s["open"]:
-            assert not s["turnNote"], name
             # 안내 줄이나 상자가 생겨 대화 영역이 줄어도 마지막 말풍선이 보인다
             assert s["atBottom"], name
             if name in AWAY:
@@ -1053,7 +1026,7 @@ AWAY = {"away_say", "away_wait", "away_blank", "away_regen", "order_fail"}
 @_node
 def test_other_students_retry_stays_on_main_page(out):
     s = out["away_say"]
-    assert (s["simStatus"], s["dmTurnNote"]) == (Q429, "남은 발화 3회")
+    assert (s["simStatus"], s["dmTurnNote"]) == (Q429, "")
     assert s["box"] == "다시 시도 (29초) off @tForm"
     s = out["away_wait"]
     assert (s["simStatus"], s["dmTurnNote"]) == (Q429, "")
@@ -1073,7 +1046,7 @@ def test_back_in_targets_window_retry_resends_original(out):
         "phase_idx": 0,
     }
     assert s["bodies"] == [body, body]
-    assert s["box"] == "hidden" and s["dmTurnNote"] == "남은 발화 2회"
+    assert s["box"] == "hidden" and s["dmTurnNote"] == ""
 
 
 @_node
@@ -1225,17 +1198,6 @@ def test_409_finished_in_window_keeps_window_open(out):
 
 
 @_node
-def test_409_turn_limit_refetch_disables_saying(out):
-    s = out["s416_limit"]
-    assert s["GET"] == 2
-    off = s["off"]
-    assert off["tInput"] and off["tSend"] and off["hintBtn"]
-    assert not off["skipBtn"] and not off["endBtn"]
-    assert "남은 발화 3회" not in (s["turnNote"], s["simStatus"])
-    assert s["simStatus"] == LIMIT
-
-
-@_node
 def test_409_conflict_shows_other_tabs_turn_and_keeps_message(out):
     s = out["s416_conflict"]
     assert s["GET"] == 2 and s["simStatus"] == CONFLICT
@@ -1329,7 +1291,6 @@ def test_enter_409_refetch_failure_shows_no_retry_box(out, name):
 SENT = "보낸 글"
 NO_BOX_FAILS = [
     "SESSION_FINISHED",
-    "TURN_LIMIT",
     "CONFLICT_RETRY",
     "PHASE_NOT_ENTERED",
     "net",
@@ -1351,7 +1312,7 @@ def test_failure_without_retry_box_restores_text(out, form, name):
     # 요청 수와 순서는 그대로다: 409 뒤 다시 받기는 한 번뿐이다 (#416)
     methods = [u.split(" ")[0] for u in s["urls"]]
     expect = (
-        ["GET", "POST", "GET"] if name in NO_BOX_FAILS[:4] else ["GET", "POST"]
+        ["GET", "POST", "GET"] if name in NO_BOX_FAILS[:3] else ["GET", "POST"]
     )
     assert methods == expect
 
@@ -1395,8 +1356,6 @@ def test_retry_from_box_409_restores_text(out, form):
     [
         ("s415_fin_t", "tInput"),
         ("s415_fin_dm", "dmInput"),
-        ("s415_limit_t", "tInput"),
-        ("s415_limit_dm", "dmInput"),
     ],
 )
 def test_409_that_disables_input_still_restores_text(out, key, field):

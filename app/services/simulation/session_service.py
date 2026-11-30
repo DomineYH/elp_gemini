@@ -816,7 +816,6 @@ async def load_state(db: AsyncSession, session: SimulationSession) -> dict:
             "created_at": utc_iso(session.created_at),
             "finished_at": utc_iso(session.finished_at),
             "teacher_turns_used": await _teacher_turns_used(db, sid),
-            "teacher_turns_max": settings.SIM_MAX_TEACHER_TURNS,
             "has_feedback": session.feedback_json is not None,
             "is_latest_upload": latest is not None
             and latest.id == session.upload_id,
@@ -909,8 +908,6 @@ async def say(
     target = body.target_persona_id
     if target is not None and target not in {p.id for p in personas}:
         raise SimulationError("UNKNOWN_PERSONA")
-    if await _teacher_turns_used(db, sid) >= settings.SIM_MAX_TEACHER_TURNS:
-        raise SimulationError("TURN_LIMIT")
 
     teacher = SimulationUtterance(
         session_id=sid,
@@ -940,9 +937,6 @@ async def say(
         ]
     )
     await _lock_running(db, session, idx)
-    if await _teacher_turns_used(db, sid) >= settings.SIM_MAX_TEACHER_TURNS:
-        await db.rollback()
-        raise SimulationError("TURN_LIMIT")
 
     seq = await next_seq(db, sid)
     teacher.seq = seq

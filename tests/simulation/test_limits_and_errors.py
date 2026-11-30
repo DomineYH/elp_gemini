@@ -1,4 +1,4 @@
-"""발화 상한, 좌석 단위 재생성, 한도·과부하 오류 (#154)."""
+"""좌석 단위 재생성, 한도·과부하 오류 (#154). 발화 횟수 상한은 없다 (#495)."""
 
 import logging
 import sqlite3
@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from app.config import settings
 from app.services.simulation import gemini, session_service
 from app.services.simulation.llm_schemas import StudentReaction
 
@@ -105,33 +104,43 @@ def test_regenerate_healthy_persona_is_409(ready, fake_gemini):
     assert fake_gemini.count() == calls
 
 
-def test_turn_limit_blocks_say_but_not_transitions(
-    ready, fake_gemini, monkeypatch
+def test_say_has_no_turn_limit_and_plan_prompts_are_not_counted(
+    ready, fake_gemini, tmp_path
 ):
-    monkeypatch.setattr(settings, "SIM_MAX_TEACHER_TURNS", 3)
     state, _ = _create(ready, n_phases=3)
     sid = state["session"]["id"]
     ready.post(_api(sid, "/phases/0/enter"))
-    for i in range(3):
-        r = ready.post(_api(sid, "/say"), json={"content": f"질문 {i}"})
+    # 이미 41회 말한 세션: 예전 상한(40회)을 넘었다 (#495)
+    conn = sqlite3.connect(tmp_path / "sim.db")
+    with conn:
+        conn.executemany(
+            "INSERT INTO simulation_utterances (session_id, phase_idx, seq,"
+            " speaker_type, content, structured) VALUES"
+            " (?, 0, ?, 'teacher', '앞선 발화', '{\"source\": \"user\"}')",
+            [(sid, 900 + i) for i in range(41)],
+        )
+    conn.close()
+
+    target = state["personas"][0]["id"]
+    bodies = [
+        {"content": "전체에게"},
+        {"content": "한 명에게", "target_persona_id": target},
+    ]
+    for used, body in enumerate(bodies, start=42):
+        r = ready.post(_api(sid, "/say"), json=body)
         assert r.status_code == 200
-        assert r.json()["teacher_turns_used"] == i + 1
+        assert r.json()["teacher_turns_used"] == used
 
-    calls = fake_gemini.count()
-    r = ready.post(_api(sid, "/say"), json={"content": "한 번 더"})
-    assert r.status_code == 409
-    assert _code(r) == "TURN_LIMIT"
-    assert fake_gemini.count() == calls
-
-    # 지도안 발문(plan)은 세지 않는다: 다음 장면 진입 후에도 3
+    # 지도안 발문(plan)은 세지 않는다: 다음 장면 진입 후에도 43
     skip = {"mode": "skip"}
     assert ready.post(_api(sid, "/advance"), json=skip).status_code == 200
     ready.post(_api(sid, "/phases/1/enter"))
-    state = ready.get(_api(sid)).json()
-    assert state["session"]["teacher_turns_used"] == 3
-    assert state["session"]["teacher_turns_max"] == 3
-    assert ready.post(_api(sid, "/advance"), json=skip).status_code == 200
+    session = ready.get(_api(sid)).json()["session"]
+    assert session["teacher_turns_used"] == 43
+    assert "teacher_turns_max" not in session
     assert ready.post(_api(sid, "/finish")).status_code == 200
+    r = ready.post(_api(sid, "/say"), json={"content": "끝난 뒤"})
+    assert r.status_code == 409 and _code(r) == "SESSION_FINISHED"
 
 
 @pytest.mark.parametrize(
@@ -253,13 +262,11 @@ def _during_call(monkeypatch, fake_gemini, db_path, sql):
             "UPDATE simulation_sessions SET current_phase_idx=1",
             "CONFLICT_RETRY",
         ),
-        (OTHER_TAB_TURN, "TURN_LIMIT"),
     ],
 )
 def test_say_rechecks_session_after_gemini_and_persists_nothing(
     ready, fake_gemini, monkeypatch, tmp_path, sql, code
 ):
-    monkeypatch.setattr(settings, "SIM_MAX_TEACHER_TURNS", 1)
     state, _ = _create(ready)
     sid = state["session"]["id"]
     ready.post(_api(sid, "/phases/0/enter"))
@@ -274,6 +281,24 @@ def test_say_rechecks_session_after_gemini_and_persists_nothing(
     assert _code(r) == code
     after = [u["seq"] for u in ready.get(_api(sid)).json()["utterances"]]
     assert [s for s in after if s != 900] == before
+
+
+def test_say_is_saved_when_other_tab_says_during_call(
+    ready, fake_gemini, monkeypatch, tmp_path
+):
+    state, _ = _create(ready)
+    sid = state["session"]["id"]
+    ready.post(_api(sid, "/phases/0/enter"))
+    _during_call(monkeypatch, fake_gemini, tmp_path / "sim.db", OTHER_TAB_TURN)
+    target = state["personas"][0]["id"]
+    r = ready.post(
+        _api(sid, "/say"), json={"content": "질문", "target_persona_id": target}
+    )
+    # 다른 탭의 발화가 몇 회든 이 발화는 저장된다 (#495)
+    assert r.status_code == 200
+    assert r.json()["teacher_turns_used"] == 2
+    said = [u["content"] for u in _teachers(ready.get(_api(sid)).json())]
+    assert said[-2:] == ["다른 탭", "질문"]
 
 
 def test_regenerate_after_concurrent_finish_keeps_failed_row(
@@ -707,16 +732,13 @@ def test_finished_session_wins_over_stale_phase_idx(ready):
         assert r.status_code == 409 and _code(r) == "SESSION_FINISHED"
 
 
-def test_stale_phase_idx_wins_over_persona_and_turn_limit(ready, monkeypatch):
+def test_stale_phase_idx_wins_over_unknown_persona(ready):
     sid, _ = _stale_tab(ready, 3)
     _other_tab_advances_and_enters(ready, sid, 1)
     r = ready.post(
         _api(sid, "/say"),
         json={"content": "안녕", "target_persona_id": 99999, "phase_idx": 0},
     )
-    assert r.status_code == 409 and _code(r) == STALE
-    monkeypatch.setattr(settings, "SIM_MAX_TEACHER_TURNS", 0)
-    r = ready.post(_api(sid, "/say"), json={"content": "안녕", "phase_idx": 0})
     assert r.status_code == 409 and _code(r) == STALE
 
 

@@ -106,7 +106,6 @@
             class="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed text-white text-sm font-semibold px-4 py-2 rounded-lg shrink-0">말하기</button>
     </form>
     <p id="finishedNote" class="hidden container mx-auto max-w-3xl bg-white border rounded-2xl shadow-lg p-3 text-center text-sm">종료된 시뮬레이션입니다. <a href="/simulation/sessions/{{ sid }}/transcript" class="text-blue-600 underline font-semibold">대화록 보기</a></p>
-    <p id="turnNote" class="container mx-auto max-w-3xl note mt-1 text-center" role="status"></p>
 </div>
 {% endblock %}
 
@@ -360,23 +359,17 @@
         const running = state && state.session.status === "running";
         const entered = running && phaseUtterances().length > 0;
         const canAct = running && !busy;
-        const left = state ? state.session.teacher_turns_max - state.session.teacher_turns_used : 1;
-        const canSay = entered && !busy && left > 0;
+        const canSay = entered && !busy;
         tInput.disabled = !canSay;
         dmInput.disabled = !canSay;
         $("tSend").disabled = !canSay;
         dmModal.querySelector("button[type=submit]").disabled = !canSay;
-        $("hintBtn").disabled = !running || left <= 0;
-        // 상한 5회 전부터 남은 횟수, 상한이면 안내 (전이·종료 버튼은 그대로)
-        const note = !running ? "" :
-            left <= 0 ? "상한에 도달했습니다. 수업을 종료하고 피드백을 받으세요." :
-            left <= 5 ? "남은 발화 " + left + "회" : "";
-        // 1:1 창이 열려 있으면 창 안의 줄에만 쓴다. 두 줄이 같은 글을 함께 읽히지 않게 한다 (#408)
-        // 오류 문구도 같다. 창 안에서는 오류가 남은 횟수 안내보다 먼저다. 다른 학생 몫의 재시도 오류는 상자와 함께 본 화면에 (#411)
+        $("hintBtn").disabled = !running;
+        // 오류 문구는 1:1 창이 열려 있으면 창 안의 줄에만 쓴다. 두 줄이 같은 글을 함께 읽히지 않게 한다 (#408)
+        // 다른 학생 몫의 재시도 오류는 상자와 함께 본 화면에 (#411)
         const away = retryElsewhere() && statusText === retryText;
         status.textContent = dmPersona && !away ? "" : statusText;
-        $("turnNote").textContent = dmPersona ? "" : note;
-        $("dmTurnNote").textContent = dmPersona ? (away ? "" : statusText) || note : "";
+        $("dmTurnNote").textContent = dmPersona && !away ? statusText : "";
         placeRetry();
         // 안내가 생기면 대화 영역이 줄어 마지막 말풍선이 가려지므로 다시 바닥에 붙인다 (#408)
         if (dmPersona) $("dmFeed").scrollTop = $("dmFeed").scrollHeight;
@@ -544,7 +537,7 @@
             }
             showStatus(err.message);
             if (retry) showRetry(() => run(pending, action), err.retryAfter);
-            // 409는 이 탭이 아는 상태가 낡았다는 뜻이다(다른 탭에서 종료·상한·장면 전이).
+            // 409는 이 탭이 아는 상태가 낡았다는 뜻이다(다른 탭에서 종료·장면 전이).
             // 한 번만 다시 받아 그린다. 다시 받기가 실패하면 낡은 상태로 두고 재시도 상자도 띄우지 않는다 (#416)
             const fresh = err.status === 409 && await api("GET", API).catch(() => null);
             // api()는 본문을 읽지 못한 200을 {}로 돌려주므로 세션이 들었을 때만 바꾼다 (#416)

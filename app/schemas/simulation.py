@@ -138,7 +138,6 @@ class SessionInfo(BaseModel):
     created_at: datetime
     finished_at: datetime | None
     teacher_turns_used: int
-    teacher_turns_max: int
     has_feedback: bool
     is_latest_upload: bool
 
