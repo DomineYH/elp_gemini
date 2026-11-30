@@ -393,6 +393,31 @@ def _violations(*violations):
             _violations(*({"quotaId": f"Q{i}"} for i in range(1, 6))),
             "quotaId=Q1,Q2,Q3",
         ),
+        # 값은 응답 순서로 앞의 위반 3개에서만 고른다
+        (
+            [
+                {
+                    "violations": [
+                        {"quotaId": "Q1"},
+                        *(
+                            {
+                                "quotaId": f"Q{i}",
+                                "quotaDimensions": {"model": f"m{i}"},
+                            }
+                            for i in range(2, 6)
+                        ),
+                    ]
+                },
+                _RETRY,
+            ],
+            "quotaId=Q1,Q2,Q3 model=m2,m3 retryDelay=37s",
+        ),
+        (
+            _violations(
+                {"quotaId": "Q1"}, {"quotaId": "Q2"}, "x", {"quotaId": "Q4"}
+            ),
+            "quotaId=Q1,Q2",
+        ),
         # 맞지 않는 값은 그 값만 버린다
         (
             [{"violations": "x"}, _RETRY],

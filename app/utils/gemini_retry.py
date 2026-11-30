@@ -140,12 +140,15 @@ def quota_log_text(exc: BaseException) -> str:
             "model": [],
         }
         delay = ""
+        seen = 0
         for item in exc.details["error"]["details"]:
             if not isinstance(item, dict):
                 continue
             violations = item.get("violations")
             for v in violations if isinstance(violations, list) else []:
-                if not isinstance(v, dict):
+                seen += 1
+                # 필드끼리 같은 위반에서 오도록 응답 순서로 앞의 3개만 본다 (#497)
+                if seen > 3 or not isinstance(v, dict):
                     continue
                 dims = v.get("quotaDimensions")
                 values = {
@@ -165,9 +168,8 @@ def quota_log_text(exc: BaseException) -> str:
                 and _RETRY_DELAY.fullmatch(value)
             ):
                 delay = value
-        # 위반이 많아도 값은 앞의 3개까지만
         parts = [
-            f"{name}={','.join(values[:3])}"
+            f"{name}={','.join(values)}"
             for name, values in found.items()
             if values
         ]
