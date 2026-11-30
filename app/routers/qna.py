@@ -35,6 +35,8 @@ from app.schemas.sessions import (
     UserSessionItem,
     UserSessionListResponse,
 )
+from app.services.simulation.errors import CODES, RETRY_AFTER_SECONDS
+from app.utils.gemini_retry import GeminiQuotaExhausted, GeminiServerOverloaded
 
 router = APIRouter(prefix="/api/qna", tags=["QnA"])
 logger = logging.getLogger(__name__)
@@ -46,6 +48,26 @@ CHAT_HISTORY_MAX_LIMIT = 200
 GEMINI_TIMEOUT_DETAIL = (
     "AI 응답이 지연되고 있습니다. 잠시 후 다시 시도해 주세요."
 )
+# 재시도가 끝난 Gemini 429·503 (#496)
+GEMINI_BUSY_ERRORS = (GeminiQuotaExhausted, GeminiServerOverloaded)
+
+
+def _gemini_busy_http(exc: Exception) -> HTTPException:
+    """429·503 과 Retry-After. 문구와 초는 시뮬레이션 표를 같이 쓴다 (#496).
+
+    detail 은 문자열이어야 채팅 화면이 그대로 보여 준다(dict 면 일반 문구).
+    """
+    code = (
+        "RESOURCE_EXHAUSTED"
+        if isinstance(exc, GeminiQuotaExhausted)
+        else "MODEL_OVERLOADED"
+    )
+    status_code, message = CODES[code]
+    return HTTPException(
+        status_code=status_code,
+        detail=message,
+        headers={"Retry-After": RETRY_AFTER_SECONDS},
+    )
 
 
 def _model_int(value: object) -> int:
@@ -229,6 +251,11 @@ async def ask_question(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(e)
         )
+    except GEMINI_BUSY_ERRORS as e:
+        # 잠시 뒤 다시 하면 되는 일이다. 종류만 한 줄 남긴다 (#496)
+        await db.rollback()
+        logger.warning("QnA 질문 처리 일시 실패: %s", type(e).__name__)
+        raise _gemini_busy_http(e)
     except Exception as e:
         await db.rollback()
         logger.error(f"QnA 질문 처리 실패: {str(e)}", exc_info=True)
@@ -538,6 +565,9 @@ async def chat_with_document(
         if isinstance(e, QnAIndexMissing):
             # 정상 거부(404)다. ERROR 와 트레이스백을 남기지 않는다 (#488)
             logger.warning("문서 대화 거부 (색인 없음)")
+        elif isinstance(e, GEMINI_BUSY_ERRORS):
+            # 잠시 뒤 다시 하면 되는 일이다. 종류만 한 줄 남긴다 (#496)
+            logger.warning("문서 대화 일시 실패: %s", type(e).__name__)
         else:
             # 종류가 알려진 시간 초과만 트레이스백을 뺀다 (#488)
             logger.error(
@@ -572,6 +602,8 @@ async def chat_with_document(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                 detail=GEMINI_TIMEOUT_DETAIL,
             )
+        if isinstance(e, GEMINI_BUSY_ERRORS):
+            raise _gemini_busy_http(e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="대화 처리 중 오류가 발생했습니다.",
