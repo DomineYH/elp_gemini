@@ -24,6 +24,8 @@ Base = declarative_base()
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=settings.DEBUG,
+    # DB 오류 글과 traceback 에 바인딩 값이 실리지 않게 한다. SQL 문장은 남는다 (#494)
+    hide_parameters=True,
     poolclass=NullPool,  # SQLite는 파일 기반이므로 NullPool 사용
 )
 

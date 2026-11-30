@@ -7,6 +7,26 @@ import logging
 import sys
 from typing import Any, Dict
 
+from app.utils.gemini_retry import safe_error_text, safe_exc_info
+
+
+class RawTextTracebackFilter(logging.Filter):
+    """원문이 실리는 예외(SDK·전송·DB)가 달린 레코드는 traceback 을 빼고 종류만 남긴다 (#494)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info else None
+        if exc is not None and not safe_exc_info(exc):
+            record.msg = (
+                f"{record.getMessage().strip()}: {safe_error_text(exc)}"
+            )
+            record.args = None
+            record.exc_info = record.exc_text = None
+        return True
+
+
+# 같은 객체라 setup_logging 이 여러 번 불려도 한 번만 붙는다
+_uvicorn_error_filter = RawTextTracebackFilter()
+
 
 def setup_logging(debug: bool = False) -> None:
     """
@@ -29,6 +49,10 @@ def setup_logging(debug: bool = False) -> None:
     logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+    # 전역 예외 처리기가 답한 뒤 uvicorn 이 같은 예외를 traceback 과 함께 다시 찍는다.
+    # uvicorn.error 는 uvicorn 자체 처리기로 나가므로(루트 처리기를 거치지 않음) 로거에 필터를 단다 (#494)
+    logging.getLogger("uvicorn.error").addFilter(_uvicorn_error_filter)
 
 
 def get_logger(name: str) -> logging.Logger:

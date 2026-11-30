@@ -55,6 +55,7 @@ from app.migrations import (
 )
 from app.rate_limit import limiter
 from app.templating import templates
+from app.utils.gemini_retry import safe_error_text, safe_exc_info
 from app.utils.logging import setup_logging
 
 # 로깅 설정
@@ -181,9 +182,12 @@ async def validation_exception_handler(
 @app.exception_handler(Exception)
 async def general_exception_handler(request: Request, exc: Exception):
     """일반 예외 핸들러"""
+    # SDK·전송·DB 오류는 종류만 남기고 traceback 을 뺀다 (#494)
     logger.error(
-        f"처리되지 않은 예외: {str(exc)} - " f"Path: {request.url.path}",
-        exc_info=True,
+        "처리되지 않은 예외: %s - Path: %s",
+        safe_error_text(exc),
+        request.url.path,
+        exc_info=safe_exc_info(exc),
     )
 
     # 500 은 사용자 미들웨어 바깥(ServerErrorMiddleware)에서 나가므로
@@ -255,7 +259,6 @@ async def _run_criteria_reconcile_in_background():
         CriteriaReconciliationService,
     )
     from app.services.criteria_vector_service import CriteriaVectorService
-    from app.utils.gemini_retry import safe_error_text, safe_exc_info
 
     async def _task():
         try:
