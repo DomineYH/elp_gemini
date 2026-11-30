@@ -9,7 +9,11 @@ import asyncio
 import logging
 
 from app.config import settings
-from app.utils.gemini_retry import _is_connection_error, _is_retryable
+from app.utils.gemini_retry import (
+    _is_connection_error,
+    _is_retryable,
+    quota_log_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,11 +73,14 @@ async def poll_operation(client, operation, *, deadline_s, interval_s, label):
                     ) from None
                 raise
             wait = retry_waits.pop(0)
+            # 429 일 때만 한도 이름·모델·권장 대기가 붙는다 (#497)
+            quota = quota_log_text(e)
             logger.warning(
-                "%s: 작업 조회 일시 오류(%s), %.0f초 뒤 다시 조회",
+                "%s: 작업 조회 일시 오류(%s), %.0f초 뒤 다시 조회%s",
                 label,
                 type(e).__name__,
                 wait,
+                f" {quota}" if quota else "",
             )
             continue
         wait = interval_s

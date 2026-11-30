@@ -15,6 +15,7 @@ friendly "busy, retry later" response instead of a generic 500 (issue #120).
 
 import functools
 import logging
+import re
 from typing import Callable, TypeVar
 
 import httpx
@@ -117,6 +118,66 @@ def safe_exc_info(exc: BaseException) -> bool:
     return True
 
 
+# 로그에 싣는 값의 모양: 한도·모델 이름(공백·줄바꿈·= 없음)과 "37s" 꼴 (#497)
+_QUOTA_TOKEN = re.compile(r"[A-Za-z0-9_./:-]{1,200}")
+_RETRY_DELAY = re.compile(r"[0-9]{1,6}(\.[0-9]{1,9})?s")
+
+
+def quota_log_text(exc: BaseException) -> str:
+    """429 본문에서 고른 로그 글 (#497). 로그에만 쓴다.
+
+    "quotaId=.. quotaMetric=.. model=.. retryDelay=37s" 꼴이며 있는 값만 싣는다.
+    429 가 아니거나 실을 값이 없으면 "". 모양이 맞지 않는 값은 그 값만 버리고,
+    어떤 본문에도 예외를 내지 않는다. 응답·저장값으로 가는 safe_error_text 와
+    GeminiQuotaExhausted 의 글에는 넣지 않는다.
+    """
+    if not _is_resource_exhausted(exc):
+        return ""
+    try:
+        found: dict[str, list[str]] = {
+            "quotaId": [],
+            "quotaMetric": [],
+            "model": [],
+        }
+        delay = ""
+        for item in exc.details["error"]["details"]:
+            if not isinstance(item, dict):
+                continue
+            violations = item.get("violations")
+            for v in violations if isinstance(violations, list) else []:
+                if not isinstance(v, dict):
+                    continue
+                dims = v.get("quotaDimensions")
+                values = {
+                    "quotaId": v.get("quotaId"),
+                    "quotaMetric": v.get("quotaMetric"),
+                    "model": (
+                        dims.get("model") if isinstance(dims, dict) else None
+                    ),
+                }
+                for name, value in values.items():
+                    if isinstance(value, str) and _QUOTA_TOKEN.fullmatch(value):
+                        found[name].append(value)
+            value = item.get("retryDelay")
+            if (
+                not delay
+                and isinstance(value, str)
+                and _RETRY_DELAY.fullmatch(value)
+            ):
+                delay = value
+        # 위반이 많아도 값은 앞의 3개까지만
+        parts = [
+            f"{name}={','.join(values[:3])}"
+            for name, values in found.items()
+            if values
+        ]
+        if delay:
+            parts.append(f"retryDelay={delay}")
+        return " ".join(parts)
+    except Exception:
+        return ""
+
+
 def retry_on_resource_exhausted(
     max_attempts: int = 3,
     initial_wait: float = 2.0,
@@ -156,10 +217,11 @@ def retry_on_resource_exhausted(
                 if _is_resource_exhausted(e):
                     # str(e) 는 응답 본문 전체다. 종류와 상태 코드만 남긴다 (#484)
                     label = f"{type(e).__name__} {e.code}"
+                    quota = quota_log_text(e)
                     logger.error(
                         "Gemini 429 RESOURCE_EXHAUSTED after %d attempts: %s",
                         max_attempts,
-                        label,
+                        f"{label} {quota}" if quota else label,
                     )
                     raise GeminiQuotaExhausted(label) from None
                 raise
