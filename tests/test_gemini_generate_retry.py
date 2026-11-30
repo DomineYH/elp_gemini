@@ -26,6 +26,7 @@ from app.services.file_search_service import FileSearchService
 from app.services.lessonplan_analysis_service import (
     _LESSONPLAN_RETRIEVE_QUERY,
 )
+from app.services.simulation.errors import CODES
 from tests.test_qna_session_title import (
     DOC,
     SessionLocal,
@@ -207,14 +208,29 @@ async def test_qna_pass1_exhausted_falls_back_to_dual_tools(ask):
 
 
 @pytest.mark.asyncio
-async def test_qna_both_exhausted_is_500_and_drops_empty_session(ask):
+async def test_qna_both_exhausted_is_503_and_drops_empty_session(ask):
     response, models, _ = await ask(
         pass1=[_429(), _429(), _429()],
         final=[_503(), _503(), _503()],
     )
 
-    assert response.status_code == 500, response.text
+    # 최종 답변의 503 소진은 503 과 Retry-After 로 안내한다 (#496)
+    assert response.status_code == 503, response.text
+    assert response.headers["retry-after"] == "30"
+    assert response.json() == {"detail": CODES["MODEL_OVERLOADED"][1]}
     assert models.calls == {"pass1": 3, "final": 3}
+    assert await _rows(ChatMessage) == []
+    assert await _rows(ChatSession) == []
+
+
+@pytest.mark.asyncio
+async def test_qna_final_429_exhausted_is_429_and_drops_empty_session(ask):
+    response, models, _ = await ask(final=[_429(), _429(), _429()])
+
+    assert response.status_code == 429, response.text
+    assert response.headers["retry-after"] == "30"
+    assert response.json() == {"detail": CODES["RESOURCE_EXHAUSTED"][1]}
+    assert models.calls == {"pass1": 1, "final": 3}
     assert await _rows(ChatMessage) == []
     assert await _rows(ChatSession) == []
 
@@ -499,7 +515,7 @@ async def test_qna_exhausted_first_request_keeps_session_another_tab_used(
                 resume.set()
                 response_a = await request_a
 
-        assert response_a.status_code == 500, response_a.text
+        assert response_a.status_code == 503, response_a.text
         assert models.calls["final"] == 4  # A 3회 + B 1회
         sessions = await rows(ChatSession)
         assert [s.id for s in sessions] == [response_b.json()["session_id"]]

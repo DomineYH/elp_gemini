@@ -1,5 +1,6 @@
 """Gemini 타임아웃은 504로 알리고 빈 자동 세션을 남기지 않는다 (#218)"""
 
+import logging
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -11,10 +12,13 @@ from sqlalchemy import select
 
 from app.db import Base, get_db
 from app.dependencies import get_current_user
+from app.models.chat_messages import ChatMessage, MessageRole
 from app.models.chat_sessions import ChatSession
 from app.models.lessonplan_uploads import LessonPlanUpload
 from app.models.users import User
 from app.routers import qna
+from app.services.simulation.errors import CODES
+from app.utils.gemini_retry import GeminiQuotaExhausted, GeminiServerOverloaded
 from tests.test_qna_session_title import (
     DOC,
     SessionLocal,
@@ -150,3 +154,95 @@ async def test_first_question_error_hides_internal_detail(client, caplog):
     (record,) = _router_errors(caplog)
     assert record.exc_info
     assert record.getMessage() == "문서 대화 처리 실패: RuntimeError"
+
+
+# --- 재시도가 끝난 429·503 은 같은 상태와 Retry-After 로 안내한다 (#496) ------
+
+BUSY = [
+    (GeminiQuotaExhausted, "RESOURCE_EXHAUSTED"),
+    (GeminiServerOverloaded, "MODEL_OVERLOADED"),
+]
+
+
+async def _post(client, user, route, error):
+    """route 가 "ask" 면 앞선 대화가 있는 세션에, "doc" 이면 첫 질문으로 묻는다."""
+    path, session_id = f"/api/qna/{DOC}", None
+    if route == "ask":
+        session_id = await _existing_session(user)
+        async with SessionLocal() as db:
+            db.add(
+                ChatMessage(
+                    session_id=session_id,
+                    role=MessageRole.USER,
+                    content="앞선 질문",
+                )
+            )
+            await db.commit()
+        path = f"/api/qna/sessions/{session_id}/ask"
+    with patch(
+        "app.services.qna_service.QnAService.ask_question",
+        AsyncMock(side_effect=error),
+    ):
+        response = await client.post(path, json={"question": "질문"})
+    return response, session_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["doc", "ask"])
+@pytest.mark.parametrize("error, code", BUSY, ids=["429", "503"])
+async def test_exhausted_gemini_error_tells_user_to_retry_later(
+    client, user, caplog, route, error, code
+):
+    response, session_id = await _post(client, user, route, error("소진"))
+
+    status, message = CODES[code]
+    assert response.status_code == status, response.text
+    assert response.headers["retry-after"] == "30"
+    # 화면은 detail 이 문자열일 때만 그대로 보여 준다 (dashboard.html)
+    assert response.json() == {"detail": message}
+    # 첫 질문이면 빈 세션을 지우고, 기존 세션이면 앞선 대화까지 그대로 둔다
+    assert [s.id for s in await _sessions()] == (
+        [session_id] if session_id else []
+    )
+    async with SessionLocal() as db:
+        messages = (await db.execute(select(ChatMessage))).scalars().all()
+    assert len(messages) == (1 if session_id else 0)
+    # 라우터 로그는 WARNING 한 줄, 종류 이름만, 트레이스백 없음
+    (record,) = [
+        r
+        for r in caplog.records
+        if r.name == "app.routers.qna" and r.levelno >= logging.WARNING
+    ]
+    assert record.levelname == "WARNING"
+    assert not record.exc_info
+    prefix = "QnA 질문 처리" if route == "ask" else "문서 대화"
+    assert record.getMessage() == f"{prefix} 일시 실패: {error.__name__}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route, detail",
+    [
+        ("doc", "대화 처리 중 오류가 발생했습니다."),
+        ("ask", "질문 처리 중 오류가 발생했습니다."),
+    ],
+)
+async def test_other_errors_stay_500_without_retry_after(
+    client, user, route, detail
+):
+    response, _ = await _post(client, user, route, RuntimeError("boom"))
+
+    assert response.status_code == 500, response.text
+    assert response.json() == {"detail": detail}
+    assert "retry-after" not in response.headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["doc", "ask"])
+async def test_timeout_has_no_retry_after(client, user, route):
+    response, _ = await _post(
+        client, user, route, httpx.ReadTimeout("timed out")
+    )
+
+    assert response.status_code == 504, response.text
+    assert "retry-after" not in response.headers

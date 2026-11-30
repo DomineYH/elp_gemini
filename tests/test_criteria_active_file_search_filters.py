@@ -995,8 +995,13 @@ async def test_evaluation_active_lookup_retry(env465):
             "AI 응답이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.",
         ),
         (_protocol, 500, "질문 처리 중 오류가 발생했습니다."),
-        (_sdk(503), 500, "질문 처리 중 오류가 발생했습니다."),
-        (_sdk(429), 500, "질문 처리 중 오류가 발생했습니다."),
+        # 재시도가 끝난 503·429 는 같은 상태와 Retry-After 로 안내한다 (#496)
+        (_sdk(503), 503, "AI 모델이 혼잡합니다. 잠시 후 다시 시도해 주세요."),
+        (
+            _sdk(429),
+            429,
+            "AI 사용량이 잠시 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.",
+        ),
     ],
 )
 async def test_evaluation_active_lookup_exhausted(env465, make, code, detail):
@@ -1007,6 +1012,9 @@ async def test_evaluation_active_lookup_exhausted(env465, make, code, detail):
 
     assert res.status_code == code, res.text
     assert res.json()["detail"] == detail
+    assert res.headers.get("retry-after") == (
+        "30" if code in (429, 503) else None
+    )
     # 앞선 기준 컨텍스트 검색의 생성은 남고, 최종 답변 생성만 없다
     assert [g["scope"] for g in env.fake.gens] == [("context",)]
     assert len(env.fake.active_calls("stores")) == 3
