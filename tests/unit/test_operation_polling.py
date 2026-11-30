@@ -385,3 +385,40 @@ async def test_connection_error_at_deadline_hides_message(
     rendered = "".join(traceback.format_exception(exc_info.value))
     assert "SECRET-MARKER" not in rendered
     assert exc_info.value.__cause__ is None
+
+
+@pytest.mark.asyncio
+async def test_retry_warning_appends_quota_fields_only_for_429(
+    clock, tmp_path, caplog
+):
+    """#497: 재조회 줄 뒤에 429 본문의 한도 이름·권장 대기만 붙는다."""
+
+    def error(code):
+        details = [
+            {
+                "violations": [
+                    {"quotaId": "Q-1", "quotaDimensions": {"model": "m-1"}}
+                ]
+            },
+            {"retryDelay": "37s"},
+        ]
+        body = {"error": {"code": code, "message": MARKER, "details": details}}
+        return genai_errors.ClientError(code, body, None)
+
+    client = _client(_pending(), [error(429), _api_error(429), _done()])
+    with caplog.at_level("WARNING", logger=operation_polling.logger.name):
+        await _run("upload", client, tmp_path)
+
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == operation_polling.logger.name
+    ]
+    now = "작업 조회 일시 오류(ClientError), %d초 뒤 다시 조회"
+    assert len(warnings) == 2
+    assert warnings[0].endswith(
+        now % 2 + " quotaId=Q-1 model=m-1 retryDelay=37s"
+    )
+    # 필드가 없는 429 는 지금과 같은 줄이다
+    assert warnings[1].endswith(now % 4)
+    assert "SECRET-MARKER" not in caplog.text

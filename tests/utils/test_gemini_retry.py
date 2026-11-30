@@ -11,6 +11,7 @@ from app.utils.gemini_retry import (
     GeminiQuotaExhausted,
     GeminiServerOverloaded,
     is_transient_lookup_error,
+    quota_log_text,
     retry_on_resource_exhausted,
     safe_error_text,
     safe_exc_info,
@@ -326,3 +327,220 @@ def test_safe_error_text_and_exc_info(caplog, make, text, traceback_ok):
         )
     assert _MARKER not in caplog.text
     assert ("Traceback" in caplog.text) is traceback_ok
+
+
+# --- 429 로그에 한도 이름·모델·권장 대기만 덧붙인다 (#497) -------------------
+
+_QUOTA_ID = "GenerateContentInputTokensPerModelPerMinute-PaidTier"
+_QUOTA_METRIC = (
+    "generativelanguage.googleapis.com/"
+    "generate_content_paid_tier_input_token_count"
+)
+_MODEL = "gemini-3.5-flash-lite"
+_VIOLATION = {
+    "quotaMetric": _QUOTA_METRIC,
+    "quotaId": _QUOTA_ID,
+    "quotaDimensions": {"model": _MODEL, "location": "global"},
+    "quotaValue": "4000000",
+}
+_QUOTA = {
+    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+    "violations": [_VIOLATION],
+}
+_RETRY = {
+    "@type": "type.googleapis.com/google.rpc.RetryInfo",
+    "retryDelay": "37s",
+}
+_HELP = {
+    "@type": "type.googleapis.com/google.rpc.Help",
+    "links": [
+        {"description": _MARKER, "url": f"https://example.invalid/{_MARKER}"}
+    ],
+}
+_QUOTA_TEXT = f"quotaId={_QUOTA_ID} quotaMetric={_QUOTA_METRIC} model={_MODEL}"
+_NOW_429 = "Gemini 429 RESOURCE_EXHAUSTED after 2 attempts: ClientError 429"
+
+
+def _quota_error(details=None, *, cls=genai_errors.ClientError, code=429):
+    """SDK 가 만드는 모양: details 속성 = 응답 JSON 전체."""
+    error = {"code": code, "message": _MARKER, "status": _MARKER}
+    if details is not None:
+        error["details"] = details
+    return cls(code, {"error": error}, MagicMock())
+
+
+def _violations(*violations):
+    return [{"violations": list(violations)}]
+
+
+@pytest.mark.parametrize(
+    "details, text",
+    [
+        ([_QUOTA, _HELP, _RETRY], f"{_QUOTA_TEXT} retryDelay=37s"),
+        ([_QUOTA], _QUOTA_TEXT),
+        ([_RETRY], "retryDelay=37s"),
+        ([{"retryDelay": "0.5s"}], "retryDelay=0.5s"),
+        # model 은 quotaDimensions 에서만, 있을 때만
+        (_violations({"quotaId": "A-1"}), "quotaId=A-1"),
+        (
+            _violations(
+                {"quotaDimensions": {"model": "m-1", "location": "global"}}
+            ),
+            "model=m-1",
+        ),
+        # 위반이 여럿이면 쉼표로 잇고, 앞의 3개까지만
+        (
+            _violations(*({"quotaId": f"Q{i}"} for i in range(1, 6))),
+            "quotaId=Q1,Q2,Q3",
+        ),
+        # 맞지 않는 값은 그 값만 버린다
+        (
+            [{"violations": "x"}, _RETRY],
+            "retryDelay=37s",
+        ),
+        (
+            _violations(
+                {"quotaId": "ok", "quotaMetric": f"a\nERROR {_MARKER}"},
+            ),
+            "quotaId=ok",
+        ),
+        # 실을 값이 없는 모양들
+        (None, ""),
+        ([], ""),
+        ({"@type": "x", "violations": [_VIOLATION]}, ""),
+        (["x", 3, None], ""),
+        (_violations("x", 3, None), ""),
+        (_violations({"quotaId": 7, "quotaMetric": {"a": 1}}), ""),
+        (_violations({"quotaId": "has space"}), ""),
+        (_violations({"quotaId": "a=b"}), ""),
+        (_violations({"quotaId": "x" * 201}), ""),
+        (_violations({"quotaId": ""}), ""),
+        (_violations({"quotaDimensions": "gemini"}), ""),
+        (_violations({"quotaDimensions": {"model": 3}}), ""),
+        ([{"retryDelay": {"seconds": 37}}], ""),
+        ([{"retryDelay": "37"}], ""),
+        ([{"retryDelay": "37s\n"}], ""),
+        ([{"retryDelay": f"37s {_MARKER}"}], ""),
+    ],
+)
+def test_quota_log_text_picks_whitelisted_fields_only(details, text):
+    """429 본문에서 한도 이름·모델·권장 대기만 고른다 (#497)."""
+    assert quota_log_text(_quota_error(details)) == text
+
+
+def test_quota_log_text_reads_the_error_the_sdk_builds_from_a_response():
+    """SDK 가 응답에서 만든 예외로 확인한다(SDK 를 올릴 때 본문 자리가 바뀌면 걸린다)."""
+    body = {
+        "error": {"code": 429, "message": _MARKER, "details": [_QUOTA, _RETRY]}
+    }
+
+    with pytest.raises(genai_errors.ClientError) as excinfo:
+        genai_errors.APIError.raise_for_response(httpx.Response(429, json=body))
+
+    assert quota_log_text(excinfo.value) == f"{_QUOTA_TEXT} retryDelay=37s"
+
+
+def test_quota_log_text_is_empty_for_other_errors_and_never_raises():
+    full = [_QUOTA, _RETRY]
+    assert quota_log_text(_quota_error(full, code=400)) == ""
+    assert (
+        quota_log_text(
+            _quota_error(full, cls=genai_errors.ServerError, code=503)
+        )
+        == ""
+    )
+    assert quota_log_text(ValueError("x")) == ""
+    assert quota_log_text(GeminiQuotaExhausted("ClientError 429")) == ""
+    # 본문이 JSON 이 아니면 SDK 가 error 키 없는 dict 를 대신 만든다
+    not_json = genai_errors.ClientError(
+        429, {"message": _MARKER, "status": "Too Many Requests"}, MagicMock()
+    )
+    assert quota_log_text(not_json) == ""
+    exc = _quota_error(full)
+    for broken in (None, [1], "x", {"error": "x"}, {"error": {"details": 3}}):
+        exc.details = broken
+        assert quota_log_text(exc) == ""
+
+
+def _exhaust(make, caplog):
+    """2번 모두 실패시키고 (올라온 예외, 공용 데코레이터의 로그 레코드들)."""
+
+    @retry_on_resource_exhausted(max_attempts=2, initial_wait=0.0)
+    def always_fails():
+        raise make()
+
+    with caplog.at_level("DEBUG"):
+        with pytest.raises(Exception) as excinfo:
+            always_fails()
+        # 호출부의 exc_info=True 로거가 그리는 traceback 에도 원문이 없어야 한다
+        logging.getLogger("caller").error("failed", exc_info=excinfo.value)
+    records = [r for r in caplog.records if r.name == "app.utils.gemini_retry"]
+    return excinfo.value, records
+
+
+def test_exhausted_429_log_appends_quota_fields(caplog):
+    """소진 줄 뒤에 한도 이름·모델·권장 대기가 붙고, 올라가는 예외는 그대로다 (#497)."""
+    sdk_error = _quota_error([_QUOTA, _HELP, _RETRY])
+
+    exc, (record,) = _exhaust(lambda: sdk_error, caplog)
+
+    assert record.levelname == "ERROR"
+    assert record.getMessage() == f"{_NOW_429} {_QUOTA_TEXT} retryDelay=37s"
+    assert _MARKER not in caplog.text
+    # 응답·저장값으로 가는 글은 바뀌지 않는다
+    assert isinstance(exc, GeminiQuotaExhausted)
+    assert str(exc) == "ClientError 429"
+    assert exc.__cause__ is None
+    assert exc.__suppress_context__ is True
+    assert safe_error_text(sdk_error) == "ClientError 429"
+    assert safe_error_text(exc) == "ClientError 429"
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        None,
+        {"@type": "x"},
+        ["x", 3, None],
+        [{"violations": "x"}],
+        _violations({"quotaId": 7, "quotaMetric": f"a\nERROR {_MARKER}"}),
+        [{"retryDelay": {"seconds": 37}}],
+    ],
+)
+def test_exhausted_429_log_is_unchanged_without_usable_fields(caplog, details):
+    exc, (record,) = _exhaust(lambda: _quota_error(details), caplog)
+
+    assert isinstance(exc, GeminiQuotaExhausted)
+    assert (record.levelname, record.getMessage()) == ("ERROR", _NOW_429)
+    assert _MARKER not in caplog.text
+
+
+def test_exhausted_503_log_ignores_quota_fields(caplog):
+    exc, (record,) = _exhaust(
+        lambda: _quota_error(
+            [_QUOTA, _RETRY], cls=genai_errors.ServerError, code=503
+        ),
+        caplog,
+    )
+
+    assert isinstance(exc, GeminiServerOverloaded)
+    assert record.getMessage() == (
+        "Gemini 5xx server overload after 2 attempts: ServerError 503"
+    )
+
+
+def test_recovered_429_logs_nothing(caplog):
+    errors = [_quota_error([_QUOTA, _RETRY])]
+
+    @retry_on_resource_exhausted(max_attempts=2, initial_wait=0.0)
+    def flaky():
+        if errors:
+            raise errors.pop()
+        return "ok"
+
+    with caplog.at_level("DEBUG"):
+        assert flaky() == "ok"
+
+    assert [
+        r for r in caplog.records if r.name == "app.utils.gemini_retry"
+    ] == []

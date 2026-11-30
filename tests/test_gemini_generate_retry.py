@@ -255,6 +255,32 @@ async def test_qna_save_failure_does_not_call_model_again(ask):
     assert await _rows(ChatSession) == []
 
 
+@pytest.mark.asyncio
+async def test_qna_429_quota_fields_stay_out_of_the_response(ask, caplog):
+    """#497: 한도 이름·권장 대기는 로그에만 남고 응답에는 실리지 않는다."""
+    body = {
+        "error": {
+            "code": 429,
+            "message": "x",
+            "details": [
+                {"violations": [{"quotaId": "Q-1", "quotaMetric": "m/q"}]},
+                {"retryDelay": "37s"},
+            ],
+        }
+    }
+
+    def quota_429():
+        return genai_errors.ClientError(429, body, MagicMock())
+
+    response, models, _ = await ask(final=[quota_429() for _ in range(3)])
+
+    assert response.status_code >= 400, response.text
+    assert models.calls["final"] == 3
+    assert "quotaId=Q-1 quotaMetric=m/q retryDelay=37s" in caplog.text
+    for word in ("quotaId", "Q-1", "m/q", "retryDelay", "37s"):
+        assert word not in response.text
+
+
 # --- 평가: 기준 검색(search_in_store) + 최종 평가 ----------------------------
 
 
