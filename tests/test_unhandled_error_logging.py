@@ -130,3 +130,40 @@ def test_setup_logging_twice_attaches_one_filter():
 
     filters = logging.getLogger("uvicorn.error").filters
     assert [type(f) for f in filters].count(RawTextTracebackFilter) == 1
+
+
+_QUIETED = ("aiosqlite", "python_multipart")
+_KEPT_WARNING = ("sqlalchemy.engine", "httpx", "httpcore")
+
+
+@pytest.fixture
+def debug_logging(caplog):
+    """DEBUG=true 서버의 로거 수준. 바꾼 수준은 caplog 가 테스트 끝에 모두 되돌린다 (#498)."""
+    # app.main import 때의 setup_logging 이 남긴 수준을 지워 이번 호출이 한 일만 본다
+    for name in _QUIETED + _KEPT_WARNING:
+        caplog.set_level(logging.NOTSET, logger=name)
+    # pytest 안에서는 루트에 이미 처리기가 있어 basicConfig 가 아무것도 하지 않는다.
+    # 루트 수준을 직접 주지 않으면 고치기 전 코드에서도 통과한다
+    caplog.set_level(logging.DEBUG)
+    setup_logging(debug=True)
+
+
+async def test_debug_log_has_no_bound_values(debug_logging, caplog):
+    async with engine.connect() as conn:
+        result = await conn.execute(text("select :v"), {"v": MARK})
+        assert result.scalar() == MARK
+    logging.getLogger("app.test_498").debug("app-debug-498")
+
+    assert MARK not in caplog.text
+    # 앱 자신의 DEBUG 줄은 그대로 남는다
+    assert "app-debug-498" in caplog.text
+
+
+def test_debug_logging_quiets_driver_and_form_parser(debug_logging):
+    names = ("aiosqlite", "python_multipart.multipart")
+    enabled = {
+        n: logging.getLogger(n).isEnabledFor(logging.DEBUG) for n in names
+    }
+    assert enabled == dict.fromkeys(names, False)
+    levels = {n: logging.getLogger(n).level for n in _KEPT_WARNING}
+    assert levels == dict.fromkeys(_KEPT_WARNING, logging.WARNING)
