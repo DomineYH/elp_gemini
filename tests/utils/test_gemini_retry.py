@@ -272,6 +272,14 @@ _SDK_BODY = {"error": {"code": 403, "message": _MARKER, "status": _MARKER}}
             False,
         ),
         (
+            # APIError 가 아닌 ValueError 인데 글이 응답 본문이다 (#494)
+            lambda: genai_errors.UnknownApiResponseError(
+                f"Failed to parse response as JSON. Raw response: {_MARKER}"
+            ),
+            "UnknownApiResponseError",
+            False,
+        ),
+        (
             # 글에 SQL 과 바인딩 값이 들어간다
             lambda: IntegrityError(
                 "INSERT INTO t VALUES (?)", (_MARKER,), Exception(_MARKER)

@@ -7,8 +7,10 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
+from google.genai import errors as genai_errors
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.db import Base, get_db
 from app.dependencies import get_current_user
@@ -246,3 +248,82 @@ async def test_timeout_has_no_retry_after(client, user, route):
 
     assert response.status_code == 504, response.text
     assert "retry-after" not in response.headers
+
+
+# --- SDK·전송·DB 오류 원문은 응답에도 로그에도 남기지 않는다 (#494) ----------
+
+MARK = "sensitive-marker-494"
+RAW_TEXT = [
+    (
+        lambda: genai_errors.ClientError(
+            403, {"error": {"code": 403, "message": MARK}}
+        ),
+        "ClientError 403",
+    ),
+    (lambda: httpx.ConnectError(MARK), "ConnectError"),
+    (
+        lambda: IntegrityError(
+            "INSERT INTO t VALUES (?)", (MARK,), Exception(MARK)
+        ),
+        "IntegrityError",
+    ),
+]
+ROUTES = [
+    ("doc", "문서 대화 처리 실패", "대화 처리 중 오류가 발생했습니다."),
+    ("ask", "QnA 질문 처리 실패", "질문 처리 중 오류가 발생했습니다."),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route, prefix, detail", ROUTES, ids=["doc", "ask"])
+@pytest.mark.parametrize(
+    "make, shown", RAW_TEXT, ids=["sdk", "transport", "db"]
+)
+async def test_raw_text_error_is_500_and_logs_kind_only(
+    client, user, caplog, route, prefix, detail, make, shown
+):
+    response, _ = await _post(client, user, route, make())
+
+    assert response.status_code == 500, response.text
+    assert response.json() == {"detail": detail}
+    (record,) = _router_errors(caplog)
+    assert record.getMessage() == f"{prefix}: {shown}"
+    assert not record.exc_info
+    assert MARK not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route, status, detail",
+    [
+        ("ask", 404, "UnknownApiResponseError"),
+        ("doc", 500, "대화 처리 중 오류가 발생했습니다."),
+    ],
+    ids=["ask", "doc"],
+)
+async def test_unparsable_sdk_response_stays_out_of_response_and_log(
+    client, user, caplog, route, status, detail
+):
+    # SDK 가 JSON 이 아닌 응답 본문을 글에 넣어 올리는 ValueError
+    error = genai_errors.UnknownApiResponseError(
+        f"Failed to parse response as JSON. Raw response: {MARK}"
+    )
+
+    response, _ = await _post(client, user, route, error)
+
+    assert response.status_code == status, response.text
+    assert response.json() == {"detail": detail}
+    assert "UnknownApiResponseError" in caplog.text
+    assert MARK not in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_app_made_value_error_text_is_unchanged(client, user, caplog):
+    text = "세션을 찾을 수 없습니다: 1"
+
+    response, _ = await _post(client, user, "ask", ValueError(text))
+
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": text}
+    assert f"QnA 질문 처리 실패 (잘못된 요청): {text}" in caplog.text

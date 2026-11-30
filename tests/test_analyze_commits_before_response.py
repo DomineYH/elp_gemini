@@ -9,6 +9,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -100,3 +101,36 @@ async def test_analyze_commits_report_before_response(
     async with SessionLocal() as db:
         rows = (await db.execute(select(AnalysisReport))).scalars().all()
     assert [r.user_id for r in rows] == [user.id]
+
+
+@pytest.mark.asyncio
+async def test_commit_failure_is_500_and_logs_kind_only(
+    client, monkeypatch, caplog
+):
+    """#494: 분석 뒤 commit 이 DB 오류를 내면 500 이고 로그에 SQL·값이 없다."""
+    mark = "sensitive-marker-494"
+
+    async def fake_analyze(self, session_id, user_id):
+        return {"success": True, "report": "# 보고서"}
+
+    async def failing_commit(self):
+        raise OperationalError(
+            "INSERT INTO t VALUES (?)", (mark,), Exception(mark)
+        )
+
+    monkeypatch.setattr(
+        lessonplan_analysis.LessonPlanAnalysisService,
+        "analyze_lesson_plan",
+        fake_analyze,
+    )
+    monkeypatch.setattr(AsyncSession, "commit", failing_commit)
+
+    response = await client.post(
+        "/api/lessonplan/analyze", json={"session_id": 1}
+    )
+
+    assert response.status_code == 500, response.text
+    assert response.json() == {"detail": "분석 중 오류가 발생했습니다."}
+    assert "지도안 분석 실패: OperationalError" in caplog.text
+    assert mark not in caplog.text
+    assert "Traceback" not in caplog.text

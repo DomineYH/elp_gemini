@@ -12,6 +12,7 @@ import pytest_asyncio
 from google.genai import errors as genai_errors
 from google.genai import types
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.db import Base
@@ -1644,3 +1645,25 @@ async def test_indexed_upload_keeps_analysis_search(session, analyze_post):
         upload.id,
         "plan.pdf",
     )
+
+
+@pytest.mark.asyncio
+async def test_report_row_save_failure_logs_kind_only(session, caplog):
+    """#494: 보고서 행 저장이 DB 오류로 실패해도 분석은 성공이고 로그에 SQL·값이 없다."""
+    u, up = await _seed_user_and_upload(session)
+    svc = LessonPlanAnalysisService(db=session)
+    mark = "sensitive-marker-494"
+    db_error = OperationalError(
+        "INSERT INTO analysis_reports VALUES (?)", (mark,), Exception(mark)
+    )
+    good = _response("# Report\n\n" + VALID_SECTIONS, types.FinishReason.STOP)
+
+    with patch.object(session, "flush", AsyncMock(side_effect=db_error)):
+        result, _, mock_save = await _analyze(svc, u.id, [good])
+
+    assert result["success"] is True
+    mock_save.assert_called_once()
+    assert _messages(caplog, logging.WARNING, "보고서 저장/DB 기록 실패") == [
+        "보고서 저장/DB 기록 실패 (분석 결과는 정상): OperationalError"
+    ]
+    assert mark not in caplog.text

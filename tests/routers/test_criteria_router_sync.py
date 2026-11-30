@@ -298,10 +298,17 @@ _FAILURES = [
         "ClientError 403",
         False,
     ),
+    # JSON 이 아닌 응답 본문이 글에 실리는 SDK 의 ValueError (#494)
+    (
+        lambda: genai_errors.UnknownApiResponseError(_MARKER),
+        "UnknownApiResponseError",
+        "UnknownApiResponseError",
+        False,
+    ),
     # 앱이 만든 글은 지금처럼 '종류 - 글'로 나가고 traceback 도 남는다
     (lambda: RuntimeError("boom"), "RuntimeError - boom", "boom", True),
 ]
-_FAILURE_IDS = ["transport", "sdk403", "app"]
+_FAILURE_IDS = ["transport", "sdk403", "sdk-unparsable", "app"]
 
 
 def _alias_map(status="uploaded"):

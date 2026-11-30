@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from google.genai import errors as genai_errors
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.db import Base, get_db
 from app.dependencies import get_current_user
@@ -566,3 +567,78 @@ async def test_evaluation_criteria_search_failure_hides_sdk_text(caplog):
 
     assert "평가 실행 실패: ClientError 403" in caplog.text
     assert "sensitive-marker" not in caplog.text
+
+
+# --- 평가 경로: SDK·전송·DB 오류 원문은 응답에도 로그에도 남기지 않는다 (#494) --
+
+MARK = "sensitive-marker-494"
+NO_CRITERIA = "활성화된 평가 기준이 없습니다. 관리자에게 문의하세요."
+EVAL_500 = "평가 실행 중 오류가 발생했습니다."
+
+
+def _sdk_403():
+    return genai_errors.ClientError(
+        403, {"error": {"code": 403, "message": MARK}}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make, status, detail, logged",
+    [
+        (_sdk_403, 500, EVAL_500, "평가 실행 실패: ClientError 403"),
+        (
+            lambda: httpx.ConnectError(MARK),
+            500,
+            EVAL_500,
+            "평가 실행 실패: ConnectError",
+        ),
+        (
+            lambda: IntegrityError(
+                "INSERT INTO t VALUES (?)", (MARK,), Exception(MARK)
+            ),
+            500,
+            EVAL_500,
+            "평가 실행 실패: IntegrityError",
+        ),
+        (
+            # SDK 가 JSON 이 아닌 응답 본문을 글에 넣어 올리는 ValueError
+            lambda: genai_errors.UnknownApiResponseError(
+                f"Failed to parse response as JSON. Raw response: {MARK}"
+            ),
+            400,
+            "UnknownApiResponseError",
+            "평가 실행 실패 (잘못된 요청): UnknownApiResponseError",
+        ),
+        (
+            lambda: ValueError(NO_CRITERIA),
+            400,
+            NO_CRITERIA,
+            f"평가 실행 실패 (잘못된 요청): {NO_CRITERIA}",
+        ),
+    ],
+    ids=["sdk", "transport", "db", "sdk-unparsable", "app-text"],
+)
+async def test_evaluation_route_keeps_raw_error_text_out(
+    caplog, make, status, detail, logged
+):
+    service = SimpleNamespace(run_evaluation=AsyncMock(side_effect=make()))
+
+    response = await _evaluate(service)
+
+    assert response.status_code == status, response.text
+    assert response.json() == {"detail": detail}
+    assert logged in caplog.text
+    assert MARK not in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_evaluation_call_failure_log_hides_sdk_text(caplog):
+    service, _ = _eval_service(eval=[_sdk_403()])
+
+    with pytest.raises(genai_errors.ClientError):
+        await service._execute_evaluation("P")
+
+    assert "Gemini API 호출 실패: ClientError 403" in caplog.text
+    assert MARK not in caplog.text
