@@ -11,12 +11,6 @@ import pytest
 from google.genai.documents import Documents
 from google.genai.file_search_stores import FileSearchStores
 
-from app.services.lessonplan_vector_service import LessonPlanVectorService
-
-
-def _doc(name, display_name):
-    return SimpleNamespace(name=name, display_name=display_name)
-
 
 def _fake_service(store_display_name, docs):
     store = SimpleNamespace(
@@ -29,45 +23,7 @@ def _fake_service(store_display_name, docs):
     return SimpleNamespace(client=SimpleNamespace(file_search_stores=stores))
 
 
-def _vector_service(fake):
-    svc = LessonPlanVectorService.__new__(LessonPlanVectorService)
-    svc.file_search_service = fake
-    return svc
-
-
 def test_fake_client_has_no_list_documents():
     stores = _fake_service("user-1-store", []).client.file_search_stores
     with pytest.raises(AttributeError):
         stores.list_documents
-
-
-@pytest.mark.asyncio
-async def test_list_user_documents_uses_documents_list():
-    fake = _fake_service(
-        "user-7-store", [_doc("d1", "a.pdf"), _doc("d2", "b.pdf")]
-    )
-    docs = await _vector_service(fake).list_user_documents(7)
-    assert docs == [
-        {"document_id": "d1", "display_name": "a.pdf"},
-        {"document_id": "d2", "display_name": "b.pdf"},
-    ]
-    fake.client.file_search_stores.documents.list.assert_called_once_with(
-        parent="fileSearchStores/s1"
-    )
-
-
-@pytest.mark.asyncio
-async def test_cleanup_expired_sessions_deletes_empty_store():
-    fake = _fake_service("user-7-store", [])
-    deleted = await _vector_service(fake).cleanup_expired_sessions()
-    assert deleted == 1
-    fake.client.file_search_stores.delete.assert_called_once_with(
-        name="fileSearchStores/s1"
-    )
-
-
-@pytest.mark.asyncio
-async def test_cleanup_expired_sessions_keeps_store_with_documents():
-    fake = _fake_service("user-7-store", [_doc("d1", "a.pdf")])
-    assert await _vector_service(fake).cleanup_expired_sessions() == 0
-    fake.client.file_search_stores.delete.assert_not_called()

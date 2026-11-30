@@ -50,7 +50,6 @@ DB_ONLY = "DB 오류뿐: 값은 hide_parameters 로 빠지고 SQL·traceback 은
 APP_TEXT = "앱이 만든 글(ValueError)만 온다"
 FILE_IO = "파일 오류뿐"
 PARSING = "파싱 오류뿐"
-UNUSED = "app 이 쓰지 않는 모듈: #494 PR 3 에서 지운다"
 
 # (파일, 함수) -> 이유
 ALLOWED = {
@@ -147,14 +146,6 @@ ALLOWED = {
         "FileSearchService._extract_citations",
     ): PARSING,
     (
-        "app/services/file_storage_service.py",
-        "FileStorageService.save_file",
-    ): UNUSED,
-    (
-        "app/services/file_storage_service.py",
-        "FileStorageService.delete_file",
-    ): UNUSED,
-    (
         "app/services/file_validator.py",
         "FileValidator.validate_file",
     ): "PDF "
@@ -169,58 +160,6 @@ ALLOWED = {
         "app/services/lessonplan_analysis_service.py",
         "LessonPlanAnalysisService._extract_citations",
     ): PARSING,
-    (
-        "app/services/lessonplan_storage_service.py",
-        "LessonPlanStorageService._ensure_directory_exists",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_storage_service.py",
-        "LessonPlanStorageService.save_lessonplan",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_storage_service.py",
-        "LessonPlanStorageService.list_lessonplans",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_storage_service.py",
-        "LessonPlanStorageService.delete_lessonplan",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_storage_service.py",
-        "LessonPlanStorageService.get_storage_stats",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_vector_service.py",
-        "LessonPlanVectorService.upload_temporary",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_vector_service.py",
-        "LessonPlanVectorService.delete_on_logout",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_vector_service.py",
-        "LessonPlanVectorService.delete_on_session_close",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_vector_service.py",
-        "LessonPlanVectorService.delete_user_documents",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_vector_service.py",
-        "LessonPlanVectorService._delete_user_store",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_vector_service.py",
-        "LessonPlanVectorService._delete_store",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_vector_service.py",
-        "LessonPlanVectorService.cleanup_expired_sessions",
-    ): UNUSED,
-    (
-        "app/services/lessonplan_vector_service.py",
-        "LessonPlanVectorService.list_user_documents",
-    ): UNUSED,
     (
         "app/services/prompt_loader_service.py",
         "PromptLoaderService._load_prompts",

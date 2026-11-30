@@ -193,9 +193,8 @@ cat tests/reports/integration_test_report_*.md
 - ✅ 삭제 후 QnA가 실패함
 
 **주의사항**:
-- 세션 종료 API가 구현되지 않았을 경우,
-  `LessonPlanVectorService.delete_on_session_close()`
-  수동 호출 필요
+- 세션 종료 API가 구현되지 않았을 경우, 사용자 Store는
+  로그아웃 때 `app/routers/auth.py`의 `_delete_user_stores`가 지운다
 
 ### 시나리오 4: 프롬프트 로드 → QnA
 

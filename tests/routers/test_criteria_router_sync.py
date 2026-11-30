@@ -233,9 +233,6 @@ async def test_upload_does_not_publish_manifest_before_cloud_document_exists():
         patch("app.routers.admin.criteria.FileValidator") as validator_cls,
         patch("app.routers.admin.criteria.CriteriaRepository") as repo_cls,
         patch(
-            "app.services.file_storage_service.FileStorageService"
-        ) as storage_cls,
-        patch(
             "app.routers.admin.criteria._publish_or_mark_resync",
             new_callable=AsyncMock,
         ) as publish,
@@ -244,9 +241,6 @@ async def test_upload_does_not_publish_manifest_before_cloud_document_exists():
             return_value={"valid": True}
         )
         repo_cls.return_value.save_criteria = AsyncMock(return_value=criteria)
-        storage_cls.return_value.save_file = MagicMock(
-            return_value="/criteria/123_rubric.pdf"
-        )
 
         response = await upload_criteria(
             file=file,

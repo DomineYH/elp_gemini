@@ -127,8 +127,8 @@ async def close_session_and_delete_store(
     print(f"\n🔚 세션 종료 및 Store 삭제 중: session_id={session_id}")
 
     # 세션 종료 API 호출 (구현되어 있다면)
-    # 실제로는 LessonPlanVectorService.delete_on_session_close()
-    # 직접 호출 필요
+    # 없으면 사용자 Store는 로그아웃 때 app/routers/auth.py 의
+    # _delete_user_stores 가 지운다
     response = await client.delete(
         f"{BASE_URL}/api/qna/sessions/{session_id}",
         headers={"Authorization": f"Bearer {token}"},
