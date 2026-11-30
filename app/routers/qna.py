@@ -36,7 +36,13 @@ from app.schemas.sessions import (
     UserSessionListResponse,
 )
 from app.services.simulation.errors import CODES, RETRY_AFTER_SECONDS
-from app.utils.gemini_retry import GeminiQuotaExhausted, GeminiServerOverloaded
+from app.utils.gemini_retry import (
+    RAW_TEXT_ERRORS,
+    GeminiQuotaExhausted,
+    GeminiServerOverloaded,
+    safe_error_text,
+    safe_exc_info,
+)
 
 router = APIRouter(prefix="/api/qna", tags=["QnA"])
 logger = logging.getLogger(__name__)
@@ -174,7 +180,11 @@ async def create_session(
 
     except Exception as e:
         await db.rollback()
-        logger.error(f"QnA 세션 생성 실패: {str(e)}", exc_info=True)
+        logger.error(
+            "QnA 세션 생성 실패: %s",
+            safe_error_text(e),
+            exc_info=safe_exc_info(e),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="세션 생성 중 오류가 발생했습니다.",
@@ -240,16 +250,19 @@ async def ask_question(
 
     except httpx.TimeoutException as e:
         await db.rollback()
-        logger.error(f"QnA 질문 처리 타임아웃: {e!r}")
+        logger.error("QnA 질문 처리 타임아웃: %s", safe_error_text(e))
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail=GEMINI_TIMEOUT_DETAIL,
         )
     except ValueError as e:
         await db.rollback()
-        logger.warning(f"QnA 질문 처리 실패 (잘못된 요청): {e}")
+        # ValueError 인 SDK 오류(UnknownApiResponseError)는 종류만 나간다 (#494)
+        logger.warning(
+            "QnA 질문 처리 실패 (잘못된 요청): %s", safe_error_text(e)
+        )
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(e)
+            status_code=status.HTTP_404_NOT_FOUND, detail=safe_error_text(e)
         )
     except GEMINI_BUSY_ERRORS as e:
         # 잠시 뒤 다시 하면 되는 일이다. 종류만 한 줄 남긴다 (#496)
@@ -258,7 +271,11 @@ async def ask_question(
         raise _gemini_busy_http(e)
     except Exception as e:
         await db.rollback()
-        logger.error(f"QnA 질문 처리 실패: {str(e)}", exc_info=True)
+        logger.error(
+            "QnA 질문 처리 실패: %s",
+            safe_error_text(e),
+            exc_info=safe_exc_info(e),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="질문 처리 중 오류가 발생했습니다.",
@@ -361,7 +378,11 @@ async def list_my_sessions(
         )
 
     except Exception as e:
-        logger.error(f"내 QnA 세션 목록 조회 실패: {str(e)}", exc_info=True)
+        logger.error(
+            "내 QnA 세션 목록 조회 실패: %s",
+            safe_error_text(e),
+            exc_info=safe_exc_info(e),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="세션 목록 조회 중 오류가 발생했습니다.",
@@ -468,7 +489,11 @@ async def get_chat_history(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"대화 히스토리 조회 실패: {str(e)}", exc_info=True)
+        logger.error(
+            "대화 히스토리 조회 실패: %s",
+            safe_error_text(e),
+            exc_info=safe_exc_info(e),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="히스토리 조회 중 오류가 발생했습니다.",
@@ -569,11 +594,16 @@ async def chat_with_document(
             # 잠시 뒤 다시 하면 되는 일이다. 종류만 한 줄 남긴다 (#496)
             logger.warning("문서 대화 일시 실패: %s", type(e).__name__)
         else:
-            # 종류가 알려진 시간 초과만 트레이스백을 뺀다 (#488)
+            # 글은 종류만 쓴다 (#488). SDK·전송·DB 오류는 상태 코드를 붙이고
+            # 원문이 찍히는 트레이스백을 뺀다 (#494)
             logger.error(
                 "문서 대화 처리 실패: %s",
-                type(e).__name__,
-                exc_info=not isinstance(e, httpx.TimeoutException),
+                (
+                    safe_error_text(e)
+                    if isinstance(e, RAW_TEXT_ERRORS)
+                    else type(e).__name__
+                ),
+                exc_info=safe_exc_info(e),
             )
         # 질문 실패로 빈 세션이 목록에 남지 않게 보상 삭제한다.
         # 그사이 다른 탭이 이 세션에 대화를 남겼으면 지우지 않는다.
@@ -590,12 +620,17 @@ async def chat_with_document(
                     .execution_options(synchronize_session=False)
                 )
                 await db.commit()
-            except Exception:
+            except Exception as cleanup_error:
                 await db.rollback()
-                logger.warning("빈 세션 정리 실패", exc_info=True)
+                logger.warning(
+                    "빈 세션 정리 실패: %s",
+                    safe_error_text(cleanup_error),
+                    exc_info=safe_exc_info(cleanup_error),
+                )
         if isinstance(e, QnAIndexMissing):
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail=str(e)
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=safe_error_text(e),
             ) from e
         if isinstance(e, httpx.TimeoutException):
             raise HTTPException(

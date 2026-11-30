@@ -536,11 +536,15 @@ class LessonPlanAnalysisService:
                                     try:
                                         Path(loser_path).unlink(missing_ok=True)
                                     except Exception as cleanup_error:
+                                        # 처리 중인 IntegrityError 가 traceback 에
+                                        # 함께 찍히지 않게 한다 (#494)
                                         logger.warning(
                                             "race fallback orphan report "
-                                            "cleanup failed: "
-                                            f"{cleanup_error}",
-                                            exc_info=True,
+                                            "cleanup failed: %s",
+                                            safe_error_text(cleanup_error),
+                                            exc_info=safe_exc_info(
+                                                cleanup_error
+                                            ),
                                         )
                                 logger.warning(
                                     f"분석 결과 race 감지 → ALREADY_ANALYZED "
@@ -561,8 +565,8 @@ class LessonPlanAnalysisService:
 
                     except Exception as save_error:
                         logger.warning(
-                            f"보고서 저장/DB 기록 실패 (분석 결과는 정상): "
-                            f"{save_error}"
+                            "보고서 저장/DB 기록 실패 (분석 결과는 정상): %s",
+                            safe_error_text(save_error),
                         )
 
                 return {

@@ -21,6 +21,7 @@ from app.schemas.evaluations import (
 )
 from app.services.analysis_storage_service import AnalysisStorageService
 from app.services.eval_service import EvaluationService
+from app.utils.gemini_retry import safe_error_text, safe_exc_info
 
 router = APIRouter(prefix="/api/evaluations", tags=["평가"])
 logger = logging.getLogger(__name__)
@@ -80,12 +81,16 @@ async def run_evaluation(
         )
 
     except ValueError as e:
-        logger.warning(f"평가 실행 실패 (잘못된 요청): {e}")
+        # ValueError 인 SDK 오류(UnknownApiResponseError)는 종류만 나간다 (#494)
+        logger.warning("평가 실행 실패 (잘못된 요청): %s", safe_error_text(e))
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=safe_error_text(e),
         )
     except Exception as e:
-        logger.error(f"평가 실행 실패: {str(e)}", exc_info=True)
+        logger.error(
+            "평가 실행 실패: %s", safe_error_text(e), exc_info=safe_exc_info(e)
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="평가 실행 중 오류가 발생했습니다.",
@@ -142,7 +147,11 @@ async def get_evaluation(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"평가 결과 조회 실패: {str(e)}", exc_info=True)
+        logger.error(
+            "평가 결과 조회 실패: %s",
+            safe_error_text(e),
+            exc_info=safe_exc_info(e),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="결과 조회 중 오류가 발생했습니다.",

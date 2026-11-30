@@ -92,7 +92,7 @@ class EvaluationService:
                 )
 
             except ValueError as e:
-                logger.error(f"평가 기준 검색 실패: {str(e)}")
+                logger.error("평가 기준 검색 실패: %s", safe_error_text(e))
                 raise
 
             # 평가 프롬프트 구성
@@ -133,7 +133,7 @@ class EvaluationService:
             }
 
         except ValueError as ve:
-            logger.error(f"평가 실행 실패 (기준 없음): {str(ve)}")
+            logger.error("평가 실행 실패 (기준 없음): %s", safe_error_text(ve))
             raise
 
         except Exception as e:
@@ -167,7 +167,7 @@ class EvaluationService:
             return self.prompt_builder.parse_evaluation_response(response.text)
 
         except Exception as e:
-            logger.error(f"Gemini API 호출 실패: {str(e)}")
+            logger.error("Gemini API 호출 실패: %s", safe_error_text(e))
             raise
 
     def _generate_markdown_report(self, report_data: Dict[str, Any]) -> str:

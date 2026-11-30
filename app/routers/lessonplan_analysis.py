@@ -22,6 +22,7 @@ from app.schemas.lessonplan_analysis import (
     LessonPlanAnalysisResponse,
 )
 from app.services.lessonplan_analysis_service import LessonPlanAnalysisService
+from app.utils.gemini_retry import safe_error_text, safe_exc_info
 from app.utils.timestamps import utc_iso
 
 logger = logging.getLogger(__name__)
@@ -124,7 +125,11 @@ async def analyze_lesson_plan(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error("지도안 분석 실패: %s", e, exc_info=True)
+        logger.error(
+            "지도안 분석 실패: %s",
+            safe_error_text(e),
+            exc_info=safe_exc_info(e),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="분석 중 오류가 발생했습니다.",
@@ -166,7 +171,11 @@ async def list_analysis_reports(
         )
 
     except Exception as e:
-        logger.error("보고서 목록 조회 실패: %s", e, exc_info=True)
+        logger.error(
+            "보고서 목록 조회 실패: %s",
+            safe_error_text(e),
+            exc_info=safe_exc_info(e),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="보고서 목록을 불러오지 못했습니다.",
@@ -222,7 +231,11 @@ async def get_analysis_report(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error("보고서 조회 실패: %s", e, exc_info=True)
+        logger.error(
+            "보고서 조회 실패: %s",
+            safe_error_text(e),
+            exc_info=safe_exc_info(e),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="보고서를 불러오지 못했습니다.",
@@ -271,7 +284,11 @@ async def download_analysis_report(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error("보고서 다운로드 실패: %s", e, exc_info=True)
+        logger.error(
+            "보고서 다운로드 실패: %s",
+            safe_error_text(e),
+            exc_info=safe_exc_info(e),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="보고서를 다운로드하지 못했습니다.",

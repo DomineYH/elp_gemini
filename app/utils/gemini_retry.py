@@ -87,7 +87,13 @@ def is_transient_lookup_error(exc: BaseException) -> bool:
 
 
 # str() 에 응답 본문(SDK), 헤더 값(전송), SQL 과 바인딩 값(DB)이 실리는 종류 (#485)
-RAW_TEXT_ERRORS = (genai_errors.APIError, httpx.HTTPError, SQLAlchemyError)
+# UnknownApiResponseError 는 APIError 가 아닌 ValueError 인데 글에 응답 본문이 통째로 실린다 (#494)
+RAW_TEXT_ERRORS = (
+    genai_errors.APIError,
+    genai_errors.UnknownApiResponseError,
+    httpx.HTTPError,
+    SQLAlchemyError,
+)
 
 
 def safe_error_text(exc: BaseException) -> str:
