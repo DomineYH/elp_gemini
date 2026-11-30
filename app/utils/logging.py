@@ -49,6 +49,9 @@ def setup_logging(debug: bool = False) -> None:
     logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # DEBUG 줄에 SQL 바인딩 값(aiosqlite)과 폼 값의 길이(python_multipart)가 실린다 (#498)
+    logging.getLogger("aiosqlite").setLevel(logging.WARNING)
+    logging.getLogger("python_multipart").setLevel(logging.WARNING)
 
     # 전역 예외 처리기가 답한 뒤 uvicorn 이 같은 예외를 traceback 과 함께 다시 찍는다.
     # uvicorn.error 는 uvicorn 자체 처리기로 나가므로(루트 처리기를 거치지 않음) 로거에 필터를 단다 (#494)
