@@ -277,6 +277,7 @@ class _Scan(ast.NodeVisitor):
     def __init__(self) -> None:
         self.scope: list[str] = []
         self.hits: list[tuple[int, str]] = []
+        self.outer: set[str] = set()  # 바깥 처리기에서 잡은 예외 이름 (#494)
 
     def visit_FunctionDef(self, node) -> None:
         self.scope.append(node.name)
@@ -294,13 +295,21 @@ class _Scan(ast.NodeVisitor):
             )
             if kind is not None
         }
-        if not (caught and caught <= APP_MADE):
+        app_made = bool(caught and caught <= APP_MADE)
+        # 같은 이름으로 다시 잡으면 바깥 예외는 가려진다 (#494)
+        outer = self.outer - {handler.name}
+        names = (
+            outer if app_made or not handler.name else outer | {handler.name}
+        )
+        if not app_made or outer:
             for stmt in handler.body:
-                self._walk(stmt, [], handler.name)
+                self._walk(stmt, [], names)
+        saved, self.outer = self.outer, names
         self.generic_visit(handler)  # 안쪽 처리기는 따로 본다
+        self.outer = saved
 
     def _walk(
-        self, node: ast.AST, parents: list[ast.AST], exc: str | None
+        self, node: ast.AST, parents: list[ast.AST], exc: set[str]
     ) -> None:
         if isinstance(node, ast.ExceptHandler):
             return
@@ -320,7 +329,7 @@ class _Scan(ast.NodeVisitor):
                 self._hit(node)
         if (
             isinstance(node, ast.Name)
-            and node.id == exc
+            and node.id in exc
             and isinstance(node.ctx, ast.Load)
             and not any(_name(c.func) in SAFE_FUNCS for c in calls)
             and not isinstance(parents[-1], ast.Attribute)  # 속성 읽기
@@ -429,3 +438,27 @@ def test_rule_flags_each_shape_and_skips_safe_ones():
         14,
     ]
     assert _scan_source(_CLEAN) == []
+
+
+_NESTED = """
+def f():
+    try:
+        pass
+    except Exception as e:
+        try:
+            pass
+        except Exception as cleanup_error:
+            logger.warning("원래 질문 실패: %s", e)
+            logger.warning("원래 질문 실패: %s", safe_error_text(e))
+        except QnAIndexMissing:
+            logger.warning("원래 질문 실패: %s", e)
+        except ValueError as e:
+            logger.warning("안쪽: %s", safe_error_text(e))
+        except HTTPException as e:
+            logger.warning("앱 글: %s", e)
+"""
+
+
+def test_rule_sees_outer_exception_inside_nested_handler():
+    # 안쪽 처리기 안에서도 가려지지 않은 바깥 예외의 원문 사용을 잡는다 (#494)
+    assert [line for line, _ in _scan_source(_NESTED)] == [9, 12]
