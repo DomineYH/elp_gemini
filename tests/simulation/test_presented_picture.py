@@ -19,7 +19,10 @@ from app.models.simulation_utterance import SimulationUtterance
 from app.schemas.simulation import SayRequest
 from app.services.simulation import feedback, gemini, session_service
 from app.services.simulation.errors import SimulationError
-from app.services.simulation.llm_schemas import StudentReaction
+from app.services.simulation.llm_schemas import (
+    StudentReaction,
+    UtteranceSuggestion,
+)
 
 from .conftest import run
 from .test_pictures import b64, jpeg, png
@@ -868,3 +871,45 @@ def test_feedback_400_with_pictures_retries_without(
     assert r.status_code == 200
     assert fake_gemini.images[start:] == [("feedback", None, ())]
     assert r.json()["model_name"] == "fake-model"
+
+
+# ===== Markdown 내보내기 (#510) =====
+
+
+def test_admin_markdown_marks_picture_without_address(
+    ready, fake_gemini, sim_db, as_user, admin
+):
+    sid, _ = _create(ready)
+    said = "이 그림의 조각을 보세요."
+    r = _say(ready, sid, content=said, picture=png(20, 20))
+    seq = r.json()["utterances"][0]["seq"]
+    assert _say(ready, sid, content="그림 없는 발화").status_code == 200
+    _finish(ready, sid)
+    fake_gemini.results["feedback"] = fake_gemini.results[
+        "feedback"
+    ].model_copy(
+        update={
+            "utterance_suggestions": [
+                UtteranceSuggestion(
+                    phase_idx=0,
+                    actual="요약문",
+                    suggested="무엇이 보이나요?",
+                    intent="관찰",
+                    teacher_seq=seq,
+                )
+            ]
+        }
+    )
+    assert ready.post(_api(sid, "/feedback")).status_code == 200
+    [file] = [f.name for f in _files()]
+
+    as_user(admin)
+    r = ready.get(f"/admin/api/simulation/sessions/{sid}/download")
+    assert r.status_code == 200
+    lines = r.text.splitlines()
+    assert f"- **교사**: {said} {feedback.PICTURE_MARK}" in lines
+    assert f"- 실제 발화: {said} {feedback.PICTURE_MARK}" in lines
+    assert "- **교사**: 그림 없는 발화" in lines
+    assert r.text.count(feedback.PICTURE_MARK) == 2
+    for leak in ("/picture", "/api/", file, file.split(".")[0]):
+        assert leak not in r.text, leak

@@ -168,3 +168,43 @@ def test_every_section_starts_with_hypothesis_note():
         following = next(line for line in lines[i + 1 :] if line.strip())
         assert following == feedback.SECTION_NOTE
     assert "가설이며 예측이 아닙니다" in feedback.SECTION_NOTE
+
+
+def _quoting_envelope():
+    envelope = _envelope()
+    envelope["feedback"]["utterance_suggestions"][0]["teacher_seq"] = 4
+    envelope["feedback"]["individual_supports"] = [
+        {
+            "persona": "건우",
+            "phase_idx": 1,
+            "teacher_seq": seq,
+            "actual": actual,
+            "what_worked": "이유를 말했다.",
+            "plan_suggestion": "발문을 넣는다.",
+        }
+        for seq, actual in ((6, "이 그림을\n다시 볼래?"), (8, "다른 발화"))
+    ]
+    return envelope
+
+
+def test_quoted_utterance_with_picture_gets_marker():
+    envelope = _quoting_envelope()
+    plain = feedback.render_markdown(envelope, SESSION)
+    md = feedback.render_markdown(
+        envelope, SESSION, picture_seqs=frozenset({4, 6})
+    )
+    lines = md.splitlines()
+    assert f"- 실제 발화: 질문해 보세요. {feedback.PICTURE_MARK}" in lines
+    assert f"- 1:1 발화: 이 그림을 다시 볼래? {feedback.PICTURE_MARK}" in lines
+    assert "- 1:1 발화: 다른 발화" in lines
+    assert feedback.PICTURE_MARK == "(제시 그림 있음)"
+    assert "제시 그림" not in plain
+    assert md.replace(f" {feedback.PICTURE_MARK}", "") == plain
+    assert _emoji_guard()._scan_full(lines) == []
+
+
+def test_item_without_teacher_seq_never_gets_marker():
+    # 옛 피드백 항목에는 teacher_seq 키가 없다
+    assert feedback.render_markdown(
+        _envelope(), SESSION, picture_seqs=frozenset({4})
+    ) == feedback.render_markdown(_envelope(), SESSION)

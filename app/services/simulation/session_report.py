@@ -5,7 +5,8 @@
 (feedback_report_path 파일은 읽지 않는다).
 """
 
-from app.services.simulation.feedback import render_markdown
+from app.services.simulation import pictures
+from app.services.simulation.feedback import PICTURE_MARK, render_markdown
 from app.services.simulation.persona_pool import GENDER_LABEL
 from app.utils.text_sanitizer import strip_emojis
 from app.utils.timestamps import utc_iso
@@ -105,7 +106,11 @@ def render_session_markdown(
             speaker = names.get(u.persona_id, "시스템")
         if u.target_persona_id:
             speaker += f" ({names.get(u.target_persona_id)}에게)"
-        content = _clean(u.content).replace("\n", "\n  ")
+        content = _clean(u.content)
+        if pictures.of(u):
+            # 그림 주소·파일 이름은 적지 않는다 (#510)
+            content += f" {PICTURE_MARK}"
+        content = content.replace("\n", "\n  ")
         if u.speaker_type == "student" and u.structured is None:
             content = f"(파싱 실패) {content}"
         out.append(f"- **{speaker}**: {content}")
@@ -116,7 +121,10 @@ def render_session_markdown(
     else:
         # 첫 두 줄(제목, 빈 줄)은 이 문서 제목과 겹치므로 뺀다
         body = render_markdown(
-            session.feedback_json, session, [p.name for p in phases]
+            session.feedback_json,
+            session,
+            [p.name for p in phases],
+            frozenset(u.seq for u in utterances if pictures.of(u)),
         ).splitlines()[2:]
         # 피드백 소제목을 한 단계 내려 "## 피드백" 아래에 둔다
         out += ["#" + line if line.startswith("#") else line for line in body]
