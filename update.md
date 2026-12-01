@@ -1,0 +1,107 @@
+# 운영 서버 업데이트 절차
+
+운영 서버의 앱 폴더(`.env`와 `data/app.db`가 있는 곳)에서 `git pull`로 새 버전을 받는 절차입니다. 명령은 그 폴더에서 실행하며, 운영이 `.venv`가 아닌 Python을 쓰면 경로를 맞게 바꿉니다. 매번 **공통 절차**를 따르고, 이번 업데이트에 해당하는 **버전별 메모**가 있으면 함께 봅니다.
+
+## 1. 미리 확인 (서버를 켠 채로)
+
+1. 작업 트리가 깨끗한지 봅니다.
+   ```bash
+   git status            # 수정한 파일이 없어야 한다 (.env, data/ 는 git이 무시한다)
+   git log -1 --oneline  # 지금 운영 버전
+   ```
+   수정한 파일이 있으면 pull이 멈추거나 충돌합니다. 그 파일을 어떻게 할지 먼저 정합니다.
+2. 무엇이 바뀌는지 봅니다.
+   ```bash
+   git fetch origin
+   git log --oneline HEAD..origin/main
+   git diff --stat HEAD..origin/main -- app/config.py app/migrations app/models pyproject.toml uv.lock .env.example
+   ```
+   | 바뀐 파일 | 해야 할 일 |
+   |---|---|
+   | `app/config.py`에서 **없어진** 설정 | 운영 `.env`에서 그 줄을 지운다. 설정 클래스가 모르는 항목을 받지 않아, 남아 있으면 앱이 시작하지 못한다 |
+   | `app/config.py`에 **새로 생긴** 설정 | 기본값이 운영에 맞는지 본다. 아니면 `.env`에 넣는다 |
+   | `.env.example` | 새 항목이나 설명이 운영 `.env`에 필요한지 본다 |
+   | `app/migrations`, `app/models` | 서버를 시작할 때 DB 구조가 바뀐다. 아래 3의 백업을 반드시 하고, 버전별 메모를 본다 |
+   | `pyproject.toml`, `uv.lock` | pull 뒤에 의존성을 다시 설치한다(`pip install -e .`) |
+
+## 2. 업데이트
+
+1. 서버를 멈춥니다.
+2. 1-2에서 찾은 `.env` 변경을 반영합니다.
+3. 새 코드를 받습니다.
+   ```bash
+   git pull --ff-only
+   git log -1 --oneline   # 받을 버전인지 확인
+   ```
+   의존성이 바뀌었으면 여기서 `pip install -e .`을 실행합니다.
+
+## 3. DB 백업 (서버를 멈춘 채로)
+
+DB 구조가 바뀌는 업데이트에서는 반드시, 그 밖에도 가능하면 매번 합니다.
+
+```bash
+python - <<'EOF'
+import sqlite3, datetime
+src = "data/app.db"
+dst = f"data/app.db.bak-{datetime.datetime.now():%Y%m%d-%H%M%S}"
+s, d = sqlite3.connect(src), sqlite3.connect(dst)
+s.backup(d); d.execute("pragma journal_mode=DELETE"); d.close(); s.close()
+c = sqlite3.connect(f"file:{dst}?mode=ro", uri=True)
+print(dst, c.execute("pragma integrity_check").fetchone()[0])
+EOF
+```
+
+마지막 줄에 `ok`가 나와야 합니다. `DATABASE_URL`이 `data/app.db`가 아니면 `src`를 그 경로로 바꿉니다. 버전별 메모에 전용 확인 스크립트가 있으면 이 단계에서 그것을 씁니다.
+
+## 4. 시작과 확인
+
+1. 서버를 평소 방법으로 시작합니다.
+2. 로그에 시작 오류(Traceback, `ERROR`)가 없는지 보고, 버전별 메모에 적힌 줄이 찍혔는지 봅니다.
+3. 로그인, 업로드, QnA, 분석, 시뮬레이션을 한 번씩 써 봅니다.
+
+## 5. 되돌리기
+
+1. 서버를 멈춥니다.
+2. `git checkout <이전 버전>`으로 돌리고, 의존성이 바뀌었으면 `pip install -e .`을 다시 실행합니다.
+3. 2-2에서 지운 `.env` 항목은 대개 옛 코드에 기본값이 있어 다시 넣지 않아도 됩니다. 버전별 메모를 봅니다.
+4. 서버를 시작합니다.
+5. DB가 실제로 망가졌을 때만 3의 백업 파일을 `data/app.db`로 되돌립니다. 백업 뒤에 생긴 데이터는 잃습니다.
+6. 이렇게 되돌린 뒤에 다시 올릴 때는 `git checkout main`을 먼저 한 다음 pull 합니다.
+
+---
+
+## 버전별 메모
+
+### `73f608d` → `f5fe2b1` (2026-12-01)
+
+PR #422–#505, 커밋 43개. 의존성 변경은 없습니다.
+
+**반드시 할 것**
+
+- **`.env`:** `SIM_MAX_TEACHER_TURNS` 줄을 지웁니다(#495에서 40회 상한이 없어짐). 남아 있으면 앱이 시작하지 못합니다.
+- **DB:** 처음 시작할 때 `users` 표를 한 번 다시 만듭니다(#468, id를 AUTOINCREMENT로 바꿈). 기존 id와 값은 그대로이고, 새 가입자 id만 1000 이상(최대 id가 그보다 크면 다음 천 단위)부터 시작합니다.
+- **확인 스크립트 `scripts/prod_check.py`:** pull로 함께 받습니다. 새 코드에만 있는 함수를 쓰므로 **2-3의 pull 뒤에**, 서버를 시작하기 전에 실행합니다.
+  ```bash
+  PYTHONPATH=. .venv/bin/python scripts/prod_check.py check    # 평가기준 스토어 이름, 다시 올려야 하는 업로드 수, users 표 상태
+  PYTHONPATH=. .venv/bin/python scripts/prod_check.py backup   # 3의 백업 대신: 백업 + 사본에서 users 표 전환 리허설
+  ```
+  - `check`가 "문제"를 내면 서버를 켜지 않습니다. 평가기준 스토어가 `rubric-store`(`FS_RUBRIC_STORE_NAME`)와 정확히 1개 맞아야 합니다(#470).
+  - `backup`이 "리허설 성공"을 낼 때만 서버를 시작합니다.
+
+**시작 뒤 확인**
+
+- 로그에 `users.id AUTOINCREMENT 전환 완료`가 한 번 찍혀야 합니다.
+
+**사용자에게 달라지는 것**
+
+- `check`가 센 업로드(스토어 id가 빈 업로드)만 가진 사용자는 QnA·분석에서 "다시 업로드" 안내를 받습니다(#468, #481).
+- 업로드마다 새 스토어를 만들고, 지울 때는 DB에 적힌 id로만 지웁니다(#481). 옛 방식(`user-<id>-store`)으로 남은 스토어는 배포 1주 뒤 #489로 정리합니다.
+- 시뮬레이션 교사 발화 40회 상한이 없어집니다(#495).
+- 회원가입에 IP당 분당 30회 제한이 생깁니다(#452).
+  - nginx 뒤에서 uvicorn이 전달된 IP를 쓰지 않으면, 모든 사용자를 합쳐 분당 30회가 됩니다.
+- 서버를 다시 켜는 순간 진행 중이던 분석의 진행 표시만 사라집니다. 저장된 보고서·세션·대화는 그대로입니다.
+
+**되돌리기**
+
+- `git checkout 73f608d` 뒤 다시 시작합니다. 옛 코드는 전환된 `users` 표에서도 동작합니다.
+- 지운 `SIM_MAX_TEACHER_TURNS`는 다시 넣지 않아도 됩니다(옛 코드 기본값 40).
