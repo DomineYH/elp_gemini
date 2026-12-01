@@ -1,0 +1,317 @@
+"""진행 화면의 제시 그림 (#509): 보이기·대기 안내·붙이기·보내기·올리기·그리기.
+
+요청 → 렌더링이 bindInput·say·run·render 를 거치므로 test_dm_status_js.py 처럼 스크립트 블록 전체를
+node 가짜 DOM에서 돌린다. 시나리오마다 node 를 한 번 띄운다.
+"""
+
+import json
+import re
+import shutil
+import subprocess
+
+import pytest
+
+from tests.simulation.test_dm_status_js import TEMPLATE, _page, _seed
+
+STYLE = TEMPLATE.with_name("_sim_style.html")
+NOTICE = "제시 그림 때문에 반응을 만들지 못했을 수 있습니다."
+WAIT = "그림을 보고 있어요… 조금 더 걸릴 수 있어요."
+
+_node = pytest.mark.skipif(shutil.which("node") is None, reason="node 필요")
+
+_JS = r"""
+const PAGE = __PAGE__, SEED = __SEED__;
+const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
+
+function makeEnv(queue) {
+    const env = { calls: [], queue, intervals: new Map(), nextTimer: 1, ctx: [], captures: [], clicks: [],
+        confirms: [], confirmAnswer: true, revoked: [], objectUrls: 0,
+        image: { ok: true, w: 300, h: 200 }, b64: () => 100 };
+    const els = {};
+    const mk = (id, tag) => {
+        const cls = new Set(), attrs = {};
+        let text = "";
+        const e = {
+            id, tag, children: [], value: "", disabled: false, className: "", title: "", style: {},
+            listeners: {}, onclick: null, beforeId: null, scrollTop: 0, width: 0, height: 0,
+            classList: {
+                add: c => cls.add(c), remove: c => cls.delete(c), contains: c => cls.has(c),
+                toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)),
+            },
+            get textContent() { return text + e.children.map(c => c.textContent).join(""); },
+            set textContent(v) { text = String(v); e.children = []; },
+            setAttribute(k, v) { attrs[k] = String(v); },
+            getAttribute: k => (k in attrs ? attrs[k] : null),
+            removeAttribute(k) { delete attrs[k]; if (k === "src") e.src = ""; },
+            append(...n) { e.children.push(...n.map(wrap)); },
+            prepend(...n) { e.children.unshift(...n.map(wrap)); },
+            replaceChildren(...n) { text = ""; e.children = n.map(wrap); },
+            before(node) { node.beforeId = e.id; },
+            get nextElementSibling() { return e.beforeId ? els[e.beforeId] : null; },
+            addEventListener(t, f) { (e.listeners[t] ??= []).push(f); },
+            // preventDefault 가 불렸는지 돌려준다
+            dispatch(t, ev = {}) {
+                let prevented = false;
+                (e.listeners[t] || []).forEach(f => f({ preventDefault() { prevented = true; }, stopPropagation() {}, target: e, ...ev }));
+                return prevented;
+            },
+            requestSubmit() { e.dispatch("submit"); },
+            focus() { if (!e.disabled) document.activeElement = e; },
+            blur() { document.activeElement = document.body; },
+            contains: x => !!x && ["dmInput", "dmSubmit", "dmClose"].includes(x.id),
+            querySelector: () => els.dmSubmit,
+            click() { env.clicks.push(e.id); e.dispatch("click"); },
+            getContext() {
+                const who = e.id || e.tag;
+                return new Proxy({}, {
+                    get: (_, k) => (...a) => { env.ctx.push([who, k, ...a]); },
+                    set: (_, k, v) => { env.ctx.push([who, k + "=", v]); return true; },
+                });
+            },
+            toDataURL(type = "image/png", q) {
+                env.ctx.push([e.id || e.tag, "toDataURL", type, q]);
+                return "data:" + type + ";base64," + "A".repeat(env.b64(type, q));
+            },
+            getBoundingClientRect: () => ({ left: 10, top: 20, width: 384, height: 288 }),
+            setPointerCapture(pid) { env.captures.push(pid); },
+        };
+        return e;
+    };
+    const wrap = n => (typeof n === "string" ? { textContent: n, children: [], className: "" } : n);
+    for (const [id, s] of Object.entries(SEED)) {
+        els[id] = mk(id);
+        if (s.hidden) els[id].classList.add("hidden");
+        els[id].disabled = s.disabled;
+        if (s.text) els[id].textContent = s.text;
+        if (s.width) Object.assign(els[id], { width: s.width, height: s.height });
+    }
+    els.dmSubmit = mk("dmSubmit");
+    els.retryBox.beforeId = "tForm";
+    els.dmModal.firstElementChild = { scrollTop: 0, scrollHeight: 300 };
+    const document = {
+        body: { id: "body" }, activeElement: null, listeners: {},
+        getElementById: id => els[id] || null,
+        createElement: tag => mk("", tag),
+        addEventListener(t, f) { (document.listeners[t] ??= []).push(f); },
+    };
+    document.activeElement = document.body;
+    env.$ = id => els[id];
+    env.document = document;
+    env.key = (k, extra = {}) => document.listeners.keydown.forEach(f => f({ key: k, preventDefault() {}, ...extra }));
+    env.fetch = (url, init) => {
+        env.calls.push({ method: init.method, url, body: init.body ? JSON.parse(init.body) : undefined });
+        const next = env.queue.shift();
+        if (!next) throw new Error("대역에 준비되지 않은 요청: " + init.method + " " + url);
+        return next();
+    };
+    env.setInterval = fn => { const id = env.nextTimer++; env.intervals.set(id, fn); return id; };
+    env.clearInterval = id => env.intervals.delete(id);
+    class Image {
+        decode() {
+            if (!env.image.ok) return Promise.reject(new Error("decode"));
+            this.naturalWidth = env.image.w; this.naturalHeight = env.image.h;
+            return Promise.resolve();
+        }
+    }
+    const URL = {
+        createObjectURL: () => "blob:" + ++env.objectUrls,
+        revokeObjectURL: u => env.revoked.push(u),
+    };
+    new Function("document", "fetch", "matchMedia", "setInterval", "clearInterval", "setTimeout", "confirm", "window",
+        "Image", "URL", PAGE)(
+        document, env.fetch, () => ({ matches: false }), env.setInterval, env.clearInterval,
+        fn => fn(), m => { env.confirms.push(m); return env.confirmAnswer; }, { location: {} }, Image, URL);
+    return env;
+}
+
+const resp = (status, body, headers = {}) => () => Promise.resolve({
+    ok: status >= 200 && status < 300, status,
+    headers: { get: k => headers[k] ?? null },
+    json: async () => body,
+});
+const err = (status, code, message, headers) => resp(status, { detail: { code, message } }, headers);
+const deferred = () => { let go; const p = new Promise(r => (go = r)); const f = () => p; f.settle = r => go(r()); return f; };
+
+const AGREE = { agreed_persona_ids: [], pledged_persona_ids: [], understanding: { 1: 40, 2: 55 }, count: 0, total: 2, all_agreed: false };
+const T = (id, target, extra = {}) => ({ id, seq: id, phase_idx: 0, speaker_type: "teacher", target_persona_id: target,
+    content: "발문" + id, structured: { source: "user" }, ...extra });
+const S = (id, persona, extra = {}) => ({ id, seq: id, phase_idx: 0, speaker_type: "student", persona_id: persona,
+    content: "네", structured: { utterance: "네" }, failed: false, ...extra });
+function state(extra = []) {
+    return {
+        session: { status: "running", current_phase_idx: 0, teacher_turns_used: 1 },
+        phases: [{ idx: 0, name: "도입", teacher_prompt: "발문" }, { idx: 1, name: "전개", teacher_prompt: "발문2" }],
+        personas: [1, 2].map(id => ({ id, display_name: id === 1 ? "채원" : "지호", color_key: "p" + id,
+            adapted_level: "부분 도달", adapted_profile: { behavior_summary: "" } })),
+        utterances: [T(1, null), S(2, 1), S(3, 2), ...extra],
+        agreement: AGREE,
+    };
+}
+const turn = (target, extra = {}) => resp(200, {
+    utterances: [T(10, target), S(11, target ?? 1)],
+    agreement: AGREE, teacher_turns_used: 2, failed_persona_ids: [], ...extra,
+});
+
+async function boot(st = state()) {
+    const env = makeEnv([resp(200, st)]);
+    await flush();
+    return env;
+}
+const openSeat = (env, i = 0) => env.$("seats").children[i].dispatch("click");
+async function submit(env, key, text, ...answers) {
+    env.queue.push(...answers);
+    env.$(key + "Input").value = text;
+    env.$(key + "Form").dispatch("submit");
+    await flush();
+}
+async function upload(env, key = "t", file = { type: "image/png" }) {
+    const input = env.$(key + "File");
+    input.files = [file];
+    input.value = "C:\\fakepath\\a.png";
+    input.dispatch("change");
+    await flush();
+}
+const bodies = env => env.calls.filter(c => c.method === "POST").map(c => c.body);
+const pic = (env, key) => ({ shown: !env.$(key + "Pic").classList.contains("hidden"), src: env.$(key + "PicImg").src || "" });
+const find = (n, pred, acc = []) => { if (pred(n)) acc.push(n); (n.children || []).forEach(c => find(c, pred, acc)); return acc; };
+const imgs = n => find(n, x => x.tag === "img");
+const imgInfo = n => imgs(n).map(x => ({ alt: x.alt, src: x.src, loading: x.loading, cls: x.className }));
+// 대기 말풍선마다 [자식 수, 안내 글, aria-label]
+const typings = n => find(n, x => /\btyping\b/.test(x.className || "")).map(x =>
+    [x.children.length, x.children.length > 3 ? x.children[3].textContent : "", x.getAttribute("aria-label")]);
+const seat = (env, i) => env.$("seats").children[i];
+
+(async () => {
+    const out = {};
+__BODY__
+    console.log(JSON.stringify(out));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+def _seed_with_size(html: str) -> dict:
+    seed = _seed(html)
+    for m in re.finditer(r'<canvas\s[^>]*\bid="(\w+)"[^>]*>', html):
+        size = dict(re.findall(r'\b(width|height)="(\d+)"', m.group(0)))
+        seed[m.group(1)].update({k: int(v) for k, v in size.items()})
+    return seed
+
+
+def _run(body: str) -> dict:
+    html, page = _page()
+    js = (
+        _JS.replace("__PAGE__", json.dumps(page))
+        .replace("__SEED__", json.dumps(_seed_with_size(html)))
+        .replace("__BODY__", body)
+    )
+    res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-3000:]
+    return json.loads(res.stdout)
+
+
+# ---------- 보이기와 대기 안내 (단위 1) ----------
+
+
+@_node
+def test_teacher_picture_img_in_seat_top_and_dm():
+    out = _run(
+        r"""
+    const env = await boot(state([T(4, null, { content: "<b>x</b>", picture_url: "/pic/4" }),
+        T(5, 1, { picture_url: "/pic/5" }), T(6, 2)]));
+    openSeat(env, 0);
+    out.seat0 = imgInfo(seat(env, 0)); out.seat1 = imgInfo(seat(env, 1));
+    out.top = imgInfo(env.$("teacherLast")); out.topText = env.$("teacherLast").textContent;
+    out.dm = imgInfo(env.$("dmFeed"));
+    out.innerHTML = find(env.$("seats"), n => "innerHTML" in n).length + find(env.$("dmFeed"), n => "innerHTML" in n).length;
+    """
+    )
+    img = {"alt": "제시 그림", "loading": "lazy", "cls": "pic"}
+    assert out["seat0"] == [{**img, "src": "/pic/4"}, {**img, "src": "/pic/5"}]
+    assert out["seat1"] == [{**img, "src": "/pic/4"}]
+    assert out["top"] == [{**img, "src": "/pic/4"}]
+    assert out["dm"] == [{**img, "src": "/pic/4"}, {**img, "src": "/pic/5"}]
+    assert out["topText"] == "<b>x</b>" and out["innerHTML"] == 0
+
+
+@_node
+def test_picture_node_reused_across_renders():
+    out = _run(
+        r"""
+    const env = await boot(state([T(4, null, { picture_url: "/pic/4" })]));
+    const a = [imgs(seat(env, 0))[0], imgs(env.$("teacherLast"))[0]];
+    openSeat(env, 0);
+    const b = [imgs(seat(env, 0))[0], imgs(env.$("teacherLast"))[0]];
+    const dm1 = imgs(env.$("dmFeed"))[0];
+    env.$("dmClose").dispatch("click"); openSeat(env, 0);
+    out.same = [a[0] === b[0], a[1] === b[1], dm1 === imgs(env.$("dmFeed"))[0]];
+    out.distinct = a[0] !== a[1] && a[0] !== dm1;
+    """
+    )
+    assert out["same"] == [True, True, True] and out["distinct"]
+
+
+@_node
+@pytest.mark.parametrize(
+    "extra,expect",
+    [
+        ('T(4, null, { picture_url: "/p" })', [True, True]),
+        ('T(4, 1, { picture_url: "/p" })', [True, False]),
+        ('T(4, null, { phase_idx: 1, picture_url: "/p" })', [False, False]),
+        ("T(4, null)", [False, False]),
+    ],
+    ids=["class", "dm_to_1", "other_phase", "none"],
+)
+def test_waiting_notice_from_earlier_pictures(extra, expect):
+    out = _run(
+        rf"""
+    const env = await boot(state([{extra}]));
+    const w = deferred();
+    await submit(env, "t", "글", w);
+    out.t = [typings(seat(env, 0)), typings(seat(env, 1))];
+    w.settle(turn(null)); await flush();
+    out.after = typings(env.$("seats"));
+    """
+    )
+    for i, on in enumerate(expect):
+        ((n, note, label),) = out["t"][i]
+        name = "채원" if i == 0 else "지호"
+        if on:
+            assert (n, note, label) == (
+                4,
+                WAIT,
+                f"{name} 반응 생성 중 · 그림을 보고 있어요",
+            )
+        else:
+            assert (n, note, label) == (3, "", f"{name} 반응 생성 중")
+    assert out["after"] == []
+
+
+@_node
+def test_waiting_notice_on_regenerate():
+    out = _run(
+        r"""
+    const env = await boot(state([T(4, null, { picture_url: "/p" }), S(5, 1, { failed: true })]));
+    const btn = find(seat(env, 0), n => n.textContent === "다시 생성" && n.tag === "button")[0];
+    const w = deferred(); env.queue.push(w);
+    btn.dispatch("click"); await flush();
+    out.t = [typings(seat(env, 0)), typings(seat(env, 1))];
+    out.url = env.calls[env.calls.length - 1].url.split("/").pop();
+    """
+    )
+    assert out["url"] == "regenerate"
+    assert out["t"][0][0][:2] == [4, WAIT] and out["t"][1] == []
+
+
+@_node
+def test_picture_notice_shown_as_status():
+    out = _run(
+        rf"""
+    let env = await boot();
+    await submit(env, "t", "글", turn(null, {{ picture_notice: {json.dumps(NOTICE)} }}));
+    out.with = env.$("simStatus").textContent;
+    env = await boot();
+    await submit(env, "t", "글", turn(null));
+    out.without = env.$("simStatus").textContent;
+    """
+    )
+    assert out == {"with": NOTICE, "without": ""}

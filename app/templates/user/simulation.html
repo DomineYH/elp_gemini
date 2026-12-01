@@ -239,16 +239,39 @@
         return box;
     }
 
-    function teacherBubble(u) {
+    // 그릴 때마다 <img>를 새로 만들면 no-store인 그림을 다시 받고 깜빡인다. 자리마다 한 번 만든 것을 다시 쓴다 (#509)
+    const picNodes = new Map();
+    function pictureImg(u, where) {
+        const key = where + ":" + u.id;
+        if (!picNodes.has(key)) {
+            const img = el("img", "pic");
+            img.alt = "제시 그림";
+            img.loading = "lazy";
+            img.src = u.picture_url;
+            picNodes.set(key, img);
+        }
+        return picNodes.get(key);
+    }
+    // 이 학생 호출에 제시 그림이 붙는가: 지금 보내는 그림, 또는 이 장면의 전체 발화·이 학생 1:1 발화의 그림 (#509)
+    const withPicture = new WeakSet();
+    function seesPicture(p, pending) {
+        return withPicture.has(pending) || phaseUtterances().some(u =>
+            u.picture_url && (u.target_persona_id == null || u.target_persona_id === p.id));
+    }
+
+    function teacherBubble(u, p) {
         const box = el("div", "bubble teacher in text-xs self-end", teacherText(u));
         box.style.cssText = "padding:.35rem .7rem;border-radius:10px;max-width:90%";
+        if (u.picture_url) box.append(pictureImg(u, p.id));
         return box;
     }
 
-    function typing(persona) {
+    function typing(persona, picture) {
         const box = el("div", "bubble " + persona.color_key + " typing in");
-        box.setAttribute("aria-label", persona.display_name + " 반응 생성 중");
+        box.setAttribute("aria-label", persona.display_name + " 반응 생성 중" + (picture ? " · 그림을 보고 있어요" : ""));
         box.append(el("span"), el("span"), el("span"));
+        // 그림이 붙은 호출은 이미지 모델이라 더 걸린다. span이면 점으로 그려지므로 p로 둔다 (#509)
+        if (picture) box.append(el("p", "note", "그림을 보고 있어요… 조금 더 걸릴 수 있어요."));
         return box;
     }
 
@@ -342,7 +365,9 @@
             const row = el("div", "flex " + (u.speaker_type === "teacher" ? "justify-end" : "justify-start"));
             if (u.speaker_type === "teacher") {
                 const text = u.target_persona_id == null ? "(전체에게) " + u.content : u.content;
-                row.append(el("div", "bubble teacher in max-w-[85%]", text));
+                const box = el("div", "bubble teacher in max-w-[85%]", text);
+                if (u.picture_url) box.append(pictureImg(u, "dm"));
+                row.append(box);
             } else {
                 const box = bubble(p, u, u === last);
                 box.classList.add("max-w-[85%]");
@@ -351,7 +376,7 @@
             }
             feed.append(row);
         });
-        if (pending.has(p.id)) feed.append(typing(p));
+        if (pending.has(p.id)) feed.append(typing(p, seesPicture(p, pending)));
         feed.scrollTop = feed.scrollHeight;
     }
 
@@ -429,6 +454,7 @@
         const teacherLast = $("teacherLast");
         teacherLast.textContent = teacher ? teacherText(teacher) : "";
         teacherLast.classList.toggle("hidden", !teacher);
+        if (teacher && teacher.picture_url) teacherLast.append(pictureImg(teacher, "top"));
 
         const agreed = new Set(state.agreement.agreed_persona_ids);
         $("agreeCount").textContent = state.agreement.count + " / " + state.agreement.total;
@@ -456,8 +482,8 @@
             const mine = seatUtterances(utts, p);
             const last = mine.filter(u => u.speaker_type === "student").pop();
             mine.forEach(u =>
-                feed.append(u.speaker_type === "teacher" ? teacherBubble(u) : bubble(p, u, u === last)));
-            if (pending.has(p.id)) feed.append(typing(p));
+                feed.append(u.speaker_type === "teacher" ? teacherBubble(u, p) : bubble(p, u, u === last)));
+            if (pending.has(p.id)) feed.append(typing(p, seesPicture(p, pending)));
             seat.append(head, understandBar(p, state.agreement.understanding[p.id], agreed.has(p.id)), feed);
             if (p.adapted_profile.behavior_summary) {
                 seat.append(el("p", "note", p.adapted_profile.behavior_summary));
@@ -484,6 +510,8 @@
             .concat(turn.utterances).sort((a, b) => a.seq - b.seq);
         state.agreement = turn.agreement;
         state.session.teacher_turns_used = turn.teacher_turns_used;
+        // 뒷단이 제시 그림 때문에 반응을 못 만들었을 수 있다고 알리면 그 문구를 보인다(말하기·다시 생성 공통) (#509)
+        if (turn.picture_notice) showStatus(turn.picture_notice);
     }
 
     let retryTimer = null;
