@@ -125,6 +125,8 @@ class Utterance(BaseModel):
     model_name: str | None
     latency_ms: int | None
     created_at: datetime
+    # 제시 그림이 붙은 교사 발화의 그림 주소 (#508)
+    picture_url: str | None = None
 
 
 class SessionInfo(BaseModel):
@@ -168,6 +170,8 @@ class TurnResult(BaseModel):
     failed_persona_ids: list[int]
     agreement: Agreement
     teacher_turns_used: int
+    # 그림을 붙인 호출이 차단되어 반응이 실패했을 때만 (#508)
+    picture_notice: str | None = None
 
 
 class SayRequest(BaseModel):
@@ -179,6 +183,8 @@ class SayRequest(BaseModel):
     target_persona_id: int | None = None
     # 이 탭이 보고 있는 장면. 서버의 현재 장면과 다르면 409, 없으면 확인하지 않는다 (#420)
     phase_idx: int | None = None
+    # 제시 그림 1장: 파일 바이트의 base64 (data: 머리 없음). 검사는 서버가 한다 (#508)
+    picture: str | None = None
 
 
 class RegenerateRequest(BaseModel):

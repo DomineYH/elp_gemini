@@ -628,7 +628,8 @@ def test_blocked_picture_call_adds_notice(ready, fake_gemini):
     assert r.json()["picture_notice"] == NOTICE
     assert r.json()["failed_persona_ids"] == [personas[0]["id"]]
 
-    # 그림 없는 장면의 차단은 안내하지 않는다
+    # 그림 없는 장면의 차단은 안내하지 않는다 (번안 호출도 같은 키라 세션을 만든 뒤에 막는다)
+    fake_gemini.blocked = set()
     sid2, personas2 = _create(ready)
     fake_gemini.blocked = {_key(personas2[0])}
     r = _say(ready, sid2, content="그림 없음")

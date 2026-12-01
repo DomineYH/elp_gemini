@@ -4,6 +4,7 @@
 Gemini 호출이 모두 끝난 뒤에만 DB에 쓴다(실패 시 아무것도 남기지 않음).
 """
 
+import asyncio
 import json
 import random
 import re
@@ -27,6 +28,7 @@ from app.services.simulation import (
     lessonplan_source,
     library,
     persona_pool,
+    pictures,
 )
 from app.services.simulation.adaptation import adapt_many
 from app.services.simulation.agreement import compute_agreement
@@ -211,6 +213,11 @@ def _utterance_out(u: SimulationUtterance) -> dict:
         "model_name": u.model_name,
         "latency_ms": u.latency_ms,
         "created_at": utc_iso(u.created_at),
+        "picture_url": (
+            f"/api/simulation/sessions/{u.session_id}/utterances/{u.id}/picture"
+            if pictures.of(u)
+            else None
+        ),
     }
 
 
@@ -309,10 +316,12 @@ def student_call(
     *,
     phases,
     history,
+    images=(),
 ):
     """학생 반응 1건의 call_structured 인자.
 
-    transcript = 이번 장면 대화 줄, phases = 전체 장면, history = 세션 전체 발화.
+    transcript = 이번 장면 대화 줄, phases = 전체 장면, history = 세션 전체 발화,
+    images = 이 학생에게 붙일 제시 그림 (#508).
     """
     profile = {
         "가명": persona.display_name,
@@ -376,6 +385,8 @@ def student_call(
             if persona.source == "custom"
             else str(persona.source_record_id)
         ),
+        # 그림 없는 호출은 인자가 지금과 같다 (#508)
+        **({"images": list(images)} if images else {}),
     }
 
 
@@ -843,6 +854,57 @@ def _transcript_line(u: SimulationUtterance, names: dict) -> str:
     return f"{name}: {student_evidence(u, misconception=False, owner=name)}"
 
 
+# 학생 호출 하나에 붙이는 제시 그림 수: 그 국면에서 볼 수 있는 최근 것만 (#508)
+PICTURE_CAP = 3
+PICTURE_NOTICE = "제시 그림 때문에 반응을 만들지 못했을 수 있습니다."
+
+
+def _transcript(utterances, names):
+    """대화 줄과 [(번호, 그림 붙은 교사 발화)]. 그림 붙은 줄 끝에 번호를 단다 (#508)."""
+    lines, pictured = [], []
+    for u in utterances:
+        if u.speaker_type == "system":
+            continue
+        line = _transcript_line(u, names)
+        if pictures.of(u):
+            pictured.append((len(pictured) + 1, u))
+            line += f" (제시 그림 {len(pictured)})"
+        lines.append(line)
+    return lines, pictured
+
+
+async def _images(session, pictured, personas, fresh=None) -> dict[int, list]:
+    """학생별 첨부: 전체 발화와 그 학생에게 한 1:1 발화의 그림 중 최근 PICTURE_CAP장.
+
+    fresh = {id(발화): 바이트}, 아직 저장하지 않은 이번 발화의 그림 (#508).
+    """
+    out, cache = {}, dict(fresh or {})
+    for p in personas:
+        out[p.id] = []
+        seen = [
+            (n, u) for n, u in pictured if u.target_persona_id in (None, p.id)
+        ]
+        for n, u in seen[-PICTURE_CAP:]:
+            if id(u) not in cache:
+                cache[id(u)] = await asyncio.to_thread(
+                    pictures.read, session, u
+                )
+            if cache[id(u)] is not None:
+                out[p.id].append(
+                    (f"[제시 그림 {n}]", cache[id(u)], pictures.of(u)["mime"])
+                )
+    return out
+
+
+def _picture_notice(personas, results, images) -> str | None:
+    """그림을 붙인 호출이 차단되어 실패한 반응이 있으면 안내 (#508)."""
+    hit = any(
+        r.blocked and r.parsed is None and images[p.id]
+        for p, r in zip(personas, results)
+    )
+    return PICTURE_NOTICE if hit else None
+
+
 def student_evidence(
     u: SimulationUtterance, misconception: bool = True, owner: str = ""
 ) -> str:
@@ -908,56 +970,78 @@ async def say(
     target = body.target_persona_id
     if target is not None and target not in {p.id for p in personas}:
         raise SimulationError("UNKNOWN_PERSONA")
+    pic = pictures.parse(body.picture)
 
+    structured = {"source": "user"}
+    if pic:
+        structured["picture"] = {"file": pic.file, "mime": pic.mime}
     teacher = SimulationUtterance(
         session_id=sid,
         phase_idx=idx,
         speaker_type="teacher",
         target_persona_id=target,
         content=body.content,
-        structured={"source": "user"},
+        structured=structured,
     )
     names = {p.id: p.display_name for p in personas}
-    transcript = [
-        _transcript_line(u, names)
-        for u in stored + [teacher]
-        if u.speaker_type != "system"
-    ]
+    transcript, pictured = _transcript(stored + [teacher], names)
     phases = await _phases(db, sid)
     phase = phases[idx]
     history = await _utterances(db, sid)
     responders = [p for p in personas if target in (None, p.id)]
     prev = {p.id: _previous_understanding(stored, p.id) for p in responders}
+    images = await _images(
+        session, pictured, responders, {id(teacher): pic.data} if pic else None
+    )
     results = await gemini.call_many(
         [
             student_call(
-                p, phase, transcript, prev[p.id], phases=phases, history=history
+                p,
+                phase,
+                transcript,
+                prev[p.id],
+                phases=phases,
+                history=history,
+                images=images[p.id],
             )
             for p in responders
         ]
     )
+    if pic and all(r.blocked and r.parsed is None for r in results):
+        # 새 그림 때문에 아무도 반응하지 못했다. 저장하면 이 국면의 뒤 턴에도 계속 붙는다 (#508)
+        raise SimulationError("PICTURE_BLOCKED")
     await _lock_running(db, session, idx)
 
-    seq = await next_seq(db, sid)
-    teacher.seq = seq
-    db.add(teacher)
-    db.add_all(
-        student_utterance(
-            sid,
-            idx,
-            seq + 1 + i,
-            p,
-            r,
-            previous=prev[p.id],
-            teacher=body.content,
-            previous_artifact=_previous_artifact(stored, p.id),
-            previous_utterance=_last_valid(stored, p.id).get("utterance") or "",
+    saved = pictures.save(session, pic) if pic else None
+    try:
+        seq = await next_seq(db, sid)
+        teacher.seq = seq
+        db.add(teacher)
+        db.add_all(
+            student_utterance(
+                sid,
+                idx,
+                seq + 1 + i,
+                p,
+                r,
+                previous=prev[p.id],
+                teacher=body.content,
+                previous_artifact=_previous_artifact(stored, p.id),
+                previous_utterance=_last_valid(stored, p.id).get("utterance")
+                or "",
+            )
+            for i, (p, r) in enumerate(zip(responders, results))
         )
-        for i, (p, r) in enumerate(zip(responders, results))
-    )
-    await _commit_or_conflict(db)
+        await _commit_or_conflict(db)
+    except BaseException:
+        # 충돌·취소 포함: 행이 없으면 파일도 남기지 않는다 (#508)
+        if saved:
+            saved.unlink(missing_ok=True)
+        raise
     new = [u for u in await _utterances(db, sid, idx) if u.seq >= seq]
-    return await _turn_result(db, sid, new)
+    out = await _turn_result(db, sid, new)
+    out["picture_notice"] = _picture_notice(responders, results, images)
+    return out
 
 
 def _system(session, seq, content, structured) -> SimulationUtterance:
@@ -1070,21 +1154,27 @@ async def regenerate(
         u.seq for u in stored if u.speaker_type == "teacher" and u.seq < row.seq
     )
     names = {p.id: p.display_name for p in personas}
-    transcript = [
-        _transcript_line(u, names)
-        for u in stored
-        if u.speaker_type != "system" and u.seq <= asked
-    ]
+    transcript, pictured = _transcript(
+        [u for u in stored if u.seq <= asked], names
+    )
     persona = next(p for p in personas if p.id == persona_id)
     phases = await _phases(db, sid)
     phase = phases[idx]
     prev = _previous_understanding(mine[:-1], persona_id)  # 실패한 그 행 제외
     # 실패한 행은 이번 장면이라 이전 장면 블록에 들어가지 않는다
     history = await _utterances(db, sid)
+    # 원래 호출과 같은 제시 그림을 다시 붙인다 (#508)
+    images = await _images(session, pictured, [persona])
     [result] = await gemini.call_many(
         [
             student_call(
-                persona, phase, transcript, prev, phases=phases, history=history
+                persona,
+                phase,
+                transcript,
+                prev,
+                phases=phases,
+                history=history,
+                images=images[persona.id],
             )
         ]
     )
@@ -1113,7 +1203,9 @@ async def regenerate(
         setattr(row, field, getattr(fresh, field))
     await db.commit()
     await db.refresh(row)
-    return await _turn_result(db, sid, [row])
+    out = await _turn_result(db, sid, [row])
+    out["picture_notice"] = _picture_notice([persona], [result], images)
+    return out
 
 
 async def list_sessions(
