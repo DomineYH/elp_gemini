@@ -34,5 +34,6 @@ This document covers only **how** workers are launched, waited on and wound down
 - Unless the user has explicitly authorized it, do not push, open a PR, merge, deploy, publish, touch production or send sensitive data outside (AUTH-4). Without authorization, report "ready to merge" and stop.
 
 ## 7. Cleanup and closing
+- Close a worker's pane as soon as its work is finished (its report is in and accepted or recorded). Keep it open only if it can be reused for further work (§2).
 - Release the panes, worktrees and temporary resources created for this task once they are no longer needed. Preserve existing work and any artifacts not yet delivered.
 - Close with four items: what was completed / verification evidence (commands, target revision, result refs) / open or unverified items / panes and worktrees still held.
