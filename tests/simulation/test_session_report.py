@@ -250,3 +250,66 @@ def test_raw_narrative_fields_are_not_in_document():
 def test_header_shows_lessonplan_name():
     md = _render(lessonplan="우리 교실.hwp")
     assert "- 지도안: 우리 교실.hwp" in md.split("## 페르소나", 1)[0]
+
+
+PICTURE = {"file": "0123456789abcdef0123456789abcdef.png", "mime": "image/png"}
+LEAKS = ("/picture", "/api/", PICTURE["file"], ".png", "image/png")
+
+
+def _picture_session(picture):
+    """교사 발화 #2(여러 줄)에 그림이 있거나 없는 세션. 피드백은 #2와 #4를 인용한다."""
+    suggestion = ENVELOPE["feedback"]["utterance_suggestions"][0]
+    envelope = {
+        **ENVELOPE,
+        "feedback": {
+            **ENVELOPE["feedback"],
+            "utterance_suggestions": [
+                {**suggestion, "actual": "이 그림을 보세요.", "teacher_seq": 2},
+                {**suggestion, "actual": "너는?", "teacher_seq": 4},
+            ],
+            "individual_supports": [
+                {
+                    "persona": "서연",
+                    "phase_idx": 1,
+                    "teacher_seq": 4,
+                    "actual": "너는?",
+                    "what_worked": "이유를 말했다.",
+                    "plan_suggestion": "되묻는 발문을 넣는다.",
+                }
+            ],
+        },
+    }
+    shown = _u(2, "teacher", "이 그림을\n보세요.")
+    if picture:
+        shown.structured = {"source": "user", "picture": PICTURE}
+    return _render(
+        feedback_json=envelope,
+        utterances=[
+            _u(1, "system", "도입 장면 시작", ok=False),
+            shown,
+            _u(3, "student", "저요!", persona=11),
+            _u(4, "teacher", "너는?", phase=1, target=12),
+        ],
+    )
+
+
+def test_picture_utterance_gets_marker_and_no_address():
+    md = _picture_session(picture=True)
+    lines = md.splitlines()
+    assert "- **교사**: 이 그림을" in lines
+    assert f"  보세요. {feedback.PICTURE_MARK}" in lines
+    assert f"- 실제 발화: 이 그림을 보세요. {feedback.PICTURE_MARK}" in lines
+    # 그림 없는 교사 발화와 그 인용에는 붙지 않는다
+    assert "- **교사 (서연에게)**: 너는?" in lines
+    assert "- 실제 발화: 너는?" in lines
+    assert "- 1:1 발화: 너는?" in lines
+    assert md.count(feedback.PICTURE_MARK) == 2
+    for leak in LEAKS:
+        assert leak not in md, leak
+
+
+def test_picture_adds_only_the_marker():
+    plain = _picture_session(picture=False)
+    assert "제시 그림" not in plain
+    marked = _picture_session(picture=True)
+    assert marked.replace(f" {feedback.PICTURE_MARK}", "") == plain

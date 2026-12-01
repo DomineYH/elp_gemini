@@ -114,6 +114,23 @@ async function loadSessions(page) {
     }
 }
 
+// 제시 그림 (#510): 주소는 서버가 준 picture_url 만 쓴다. 파일이 없으면(404) 글로 바꾼다
+function pictureEl(url) {
+    const img = el("img", "block mt-2 rounded border");
+    img.alt = "제시 그림";
+    img.style.maxWidth = "100%";
+    img.style.maxHeight = "16rem";
+    img.addEventListener("error", () => img.replaceWith(el("span", "block text-sm text-gray-500", "(제시 그림을 불러오지 못했습니다)")));
+    img.src = url;
+    return img;
+}
+
+// 피드백 항목이 인용한 교사 발화(teacher_seq)의 그림 주소. 번호가 없거나 그림 없는 발화면 null (#510)
+function quotedPicture(utterances, s) {
+    const u = utterances.find(x => x.speaker_type === "teacher" && x.seq === s.teacher_seq);
+    return (u && u.picture_url) || null;
+}
+
 async function loadDetail(sid) {
     const resp = await fetch(`/admin/api/simulation/sessions/${sid}`);
     if (!resp.ok) {
@@ -143,16 +160,17 @@ async function loadDetail(sid) {
         li.appendChild(el('span', 'text-gray-500 mr-2', `#${u.seq} [${phaseNames[u.phase_idx] || u.phase_idx}]`));
         li.appendChild(el('span', 'font-medium mr-2', speaker));
         li.appendChild(el('span', 'whitespace-pre-wrap', u.failed ? `(파싱 실패) ${u.content}` : u.content));
+        if (u.picture_url) li.appendChild(pictureEl(u.picture_url));
         list.appendChild(li);
     }
-    renderFeedback(state.feedback, phaseNames);
+    renderFeedback(state.feedback, phaseNames, state.utterances);
     document.getElementById('detailDownload').href = `/admin/api/simulation/sessions/${state.session.id}/download`;
     document.getElementById('detailLessonplan').textContent = `지도안: ${state.session.lessonplan_filename}`;
     document.getElementById('detailTitle').textContent = `세션 #${state.session.id} · ${STATUS_LABEL[state.session.status] ?? state.session.status}`;
     document.getElementById('detail').classList.remove('hidden');
 }
 
-function renderFeedback(envelope, phaseNames) {
+function renderFeedback(envelope, phaseNames, utterances) {
     const box = document.getElementById('detailFeedback');
     box.replaceChildren();
     if (!envelope) {
@@ -174,7 +192,10 @@ function renderFeedback(envelope, phaseNames) {
     const suggestions = section('① 교사 발화 추천');
     for (const s of fb.utterance_suggestions) {
         const ul = el('ul', 'list-disc ml-5 mb-2');
-        ul.appendChild(el('li', null, `[${phaseNames[s.phase_idx] ?? `장면 ${s.phase_idx + 1}`}] 실제: ${s.actual}`));
+        const actual = el('li', null, `[${phaseNames[s.phase_idx] ?? `장면 ${s.phase_idx + 1}`}] 실제: ${s.actual}`);
+        const pic = quotedPicture(utterances, s);
+        if (pic) actual.appendChild(pictureEl(pic));
+        ul.appendChild(actual);
         ul.appendChild(el('li', null, `추천: ${s.suggested}`));
         ul.appendChild(el('li', null, `의도: ${s.intent}`));
         suggestions.appendChild(ul);
@@ -187,7 +208,10 @@ function renderFeedback(envelope, phaseNames) {
     section('③ 변경 방향').appendChild(changes);
     const supports = el('ul', 'list-disc ml-5');
     for (const s of fb.individual_supports || []) {
-        supports.appendChild(el('li', null, `[${phaseNames[s.phase_idx] ?? `장면 ${s.phase_idx + 1}`}] ${s.persona} — 1:1: ${s.actual} / 변화: ${s.what_worked} / 지도안: ${s.plan_suggestion}`));
+        const li = el('li', null, `[${phaseNames[s.phase_idx] ?? `장면 ${s.phase_idx + 1}`}] ${s.persona} — 1:1: ${s.actual} / 변화: ${s.what_worked} / 지도안: ${s.plan_suggestion}`);
+        const pic = quotedPicture(utterances, s);
+        if (pic) li.appendChild(pictureEl(pic));
+        supports.appendChild(li);
     }
     section('④ 개별 지원').appendChild(supports);
 }

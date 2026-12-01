@@ -39,6 +39,8 @@ DISCLAIMER = (
 # 스토리 42: 섹션마다 붙이는 고정 안내
 SECTION_NOTE = "이 섹션의 내용은 시뮬레이션에서 나온 가설이며 예측이 아닙니다."
 NO_SUPPORTS = "이 피드백에는 개별 지원 항목이 없습니다."
+# Markdown 에는 그림 주소·파일 이름 대신 이 문구만 적는다 (#510)
+PICTURE_MARK = "(제시 그림 있음)"
 TRANSITIONS = {
     "agree_advance": "전원 동의 후 전이",
     "skip": "교사 개입 전 전이(Skip)",
@@ -166,8 +168,13 @@ def render_markdown(
     envelope: dict,
     session: SimulationSession,
     phase_names: list[str] | None = None,
+    picture_seqs: frozenset[int] = frozenset(),
 ) -> str:
-    """모델이 쓴 글은 모두 strip_emojis를 거친다."""
+    """모델이 쓴 글은 모두 strip_emojis를 거친다.
+
+    picture_seqs: 제시 그림이 붙은 교사 발화의 seq. 항목의 teacher_seq가
+    여기 있으면 인용 줄 끝에 PICTURE_MARK를 붙인다 (#510).
+    """
     fb = envelope["feedback"]
     names = phase_names or []
 
@@ -177,6 +184,11 @@ def render_markdown(
     def line(text) -> str:
         # 한 줄 항목에 넣는 값: 줄바꿈이 절·목록 구조를 깨지 않게 접는다 (#395)
         return " ".join(clean(text).split())
+
+    def mark(s: dict) -> str:
+        return (
+            f" {PICTURE_MARK}" if s.get("teacher_seq") in picture_seqs else ""
+        )
 
     def phase_label(idx: int) -> str:
         return names[idx] if 0 <= idx < len(names) else f"장면 {idx + 1}"
@@ -212,7 +224,7 @@ def render_markdown(
         out += [
             f"### {line(phase_label(s['phase_idx']))}",
             "",
-            f"- 실제 발화: {line(s['actual'])}",
+            f"- 실제 발화: {line(s['actual'])}{mark(s)}",
             f"- 추천 발화: {line(s['suggested'])}",
             f"- 의도: {line(s['intent'])}",
             "",
@@ -231,7 +243,7 @@ def render_markdown(
         out += [
             f"### {line(phase_label(s['phase_idx']))} · {line(s['persona'])}",
             "",
-            f"- 1:1 발화: {line(s.get('actual', ''))}",
+            f"- 1:1 발화: {line(s.get('actual', ''))}{mark(s)}",
             f"- 학생 반응 변화: {line(s['what_worked'])}",
             f"- 지도안 반영: {line(s['plan_suggestion'])}",
             "",

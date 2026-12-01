@@ -67,6 +67,17 @@
         return prev && own(prev) === own(u) ? "" : own(u);
     }
 
+    // 제시 그림 (#510): 주소는 서버가 준 picture_url 만 쓴다. 파일이 없으면(404) 글로 바꾼다
+    function pictureEl(url) {
+        const img = el("img", "block mt-2 rounded border");
+        img.alt = "제시 그림";
+        img.style.maxWidth = "100%";
+        img.style.maxHeight = "16rem";
+        img.addEventListener("error", () => img.replaceWith(el("span", "block text-sm text-gray-500", "(제시 그림을 불러오지 못했습니다)")));
+        img.src = url;
+        return img;
+    }
+
     function render() {
         const filter = $("trFilter").value;
         const personas = new Map(state.personas.map(p => [p.id, p]));
@@ -98,6 +109,7 @@
                 " ",
                 el("span", u.failed ? "note" : "", u.failed ? "(반응 생성 실패)" : text)
             );
+            if (u.picture_url) li.append(pictureEl(u.picture_url));
             const artifact = shownArtifact(state.utterances, u);
             if (artifact) li.append(el("p", "note break-words", "산출물: " + artifact));
             list.append(li);
