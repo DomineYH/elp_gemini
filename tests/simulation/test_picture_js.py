@@ -107,7 +107,9 @@ function makeEnv(queue) {
     env.setInterval = fn => { const id = env.nextTimer++; env.intervals.set(id, fn); return id; };
     env.clearInterval = id => env.intervals.delete(id);
     class Image {
-        decode() {
+        // env.held 가 배열이면 풀기를 붙잡아 두고, 테스트가 그 함수를 불러 끝낸다
+        async decode() {
+            if (env.held) await new Promise(r => env.held.push(r));
             if (!env.image.ok) return Promise.reject(new Error("decode"));
             this.naturalWidth = env.image.w; this.naturalHeight = env.image.h;
             return Promise.resolve();
@@ -609,6 +611,90 @@ def test_dm_422_restores_inside_window():
     """
     )
     assert out["s"] == ["형식", "", "글", {"shown": True, "src": JPEG}]
+
+
+PREPARING = "그림을 준비하고 있어요. 잠시 뒤 다시 보내 주세요."
+
+
+@_node
+def test_submit_waits_for_picture_being_prepared():
+    out = _run(
+        r"""
+    const env = await boot();
+    env.held = [];
+    await upload(env);
+    await submit(env, "t", "글");
+    env.$("tInput").dispatch("keydown", { key: "Enter" });
+    out.blocked = [bodies(env).length, env.$("simStatus").textContent, env.$("tInput").value, pic(env, "t").shown];
+    env.held.shift()(); await flush();
+    out.ready = [pic(env, "t").src, env.$("simStatus").textContent];
+    await submit(env, "t", "글", turn(null));
+    await submit(env, "t", "다음 글", turn(null));
+    out.pictures = bodies(env).map(b => b.picture);
+    """
+    )
+    assert out["blocked"] == [0, PREPARING, "글", False]
+    assert out["ready"] == [JPEG, ""]
+    assert out["pictures"] == [A100, None]
+
+
+@_node
+def test_only_latest_picked_file_attaches():
+    out = _run(
+        r"""
+    const env = await boot();
+    env.held = [];
+    await upload(env);
+    await upload(env);
+    env.b64 = () => 7; env.held[1](); await flush();
+    out.b = pic(env, "t").src;
+    env.b64 = () => 9; env.held[0](); await flush();
+    out.after = pic(env, "t").src;
+    out.revoked = env.revoked.sort();
+    """
+    )
+    seven = "data:image/jpeg;base64," + "A" * 7
+    assert out["b"] == out["after"] == seven
+    assert out["revoked"] == ["blob:1", "blob:2"]
+
+
+@_node
+def test_remove_during_prepare_cancels_it():
+    out = _run(
+        r"""
+    const env = await boot();
+    env.held = [];
+    await upload(env);
+    env.$("tPicDel").dispatch("click");
+    env.held.shift()(); await flush();
+    out.pic = pic(env, "t");
+    await submit(env, "t", "글", turn(null));
+    out.keys = bodies(env).map(b => "picture" in b);
+    """
+    )
+    assert out["pic"] == {"shown": False, "src": ""}
+    assert out["keys"] == [False]
+
+
+@_node
+def test_restored_dm_picture_dropped_for_other_student_after_text_edit():
+    out = _run(
+        r"""
+    const env = await boot();
+    openSeat(env, 0);
+    await upload(env, "dm");
+    await submit(env, "dm", "글", err(422, "PICTURE_BLOCKED", "막힘"));
+    env.$("dmInput").value = "글 고침";
+    env.$("dmInput").dispatch("input");
+    env.$("dmClose").dispatch("click");
+    openSeat(env, 1);
+    out.other = [env.$("dmInput").value, pic(env, "dm")];
+    await submit(env, "dm", "지호에게", turn(2));
+    out.last = bodies(env).slice(1).map(b => [b.target_persona_id, "picture" in b]);
+    """
+    )
+    assert out["other"] == ["글 고침", {"shown": False, "src": ""}]
+    assert out["last"] == [[2, False]]
 
 
 def _form(html: str, fid: str) -> str:
