@@ -6,6 +6,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
+from app.config import settings
 from app.db import Base
 from app.models.analysis_reports import AnalysisReport
 from app.models.chat_messages import ChatMessage, MessageRole
@@ -1107,3 +1108,24 @@ async def test_bulk_delete_reports_keeps_shared_lessonplan(seeded, tmp_path):
     assert not f2.exists()
     assert seeded["lessonplan_file"].exists()
     assert f3.exists()
+
+
+@pytest.mark.asyncio
+async def test_delete_user_removes_picture_dir(seeded):
+    """#508: 계정 삭제 때 그 사용자의 제시 그림 폴더를 지우고 남의 폴더는 둔다."""
+    root = Path(settings.SIM_PICTURES_DIR)
+    mine = root / str(seeded["user_id"]) / "7" / ("a" * 32 + ".png")
+    other = root / str(seeded["admin_id"]) / "8" / ("b" * 32 + ".png")
+    for f in (mine, other):
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    async with TestingSessionLocal() as db:
+        result = await AdminDeletionService(db).delete_user(
+            target_user_id=seeded["user_id"],
+            current_admin_id=seeded["admin_id"],
+        )
+
+    assert result["files_removed"] == 4
+    assert not (root / str(seeded["user_id"])).exists()
+    assert other.exists()
