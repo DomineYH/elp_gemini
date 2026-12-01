@@ -237,8 +237,9 @@ class FakeGemini:
     """gemini.call_structured 대역.
 
     results[kind]: 스키마 인스턴스 또는 (persona_key) -> 인스턴스.
-    parse_fail / quota / overload / timeout / transport:
+    parse_fail / quota / overload / timeout / transport / blocked:
     persona_key 또는 kind 이름 집합.
+    images: 호출마다 (kind, persona_key, 첨부 그림) (#508).
     """
 
     def __init__(self):
@@ -248,14 +249,19 @@ class FakeGemini:
         self.overload = set()
         self.timeout = set()
         self.transport = set()
+        self.blocked = set()
         self.calls = []
+        self.images = []
         self.schemas = []
 
     def count(self, kind=None):
         return sum(1 for k, _ in self.calls if kind is None or k == kind)
 
-    def __call__(self, kind, *, system, user, schema, persona_key=None):
+    def __call__(
+        self, kind, *, system, user, schema, persona_key=None, images=()
+    ):
         self.calls.append((kind, persona_key))
+        self.images.append((kind, persona_key, tuple(images)))
         self.schemas.append(schema)
         keys = {kind, persona_key}
         if keys & self.quota:
@@ -266,7 +272,10 @@ class FakeGemini:
             raise httpx.ReadTimeout("fake timeout")
         if keys & self.transport:
             raise httpx.RemoteProtocolError("fake disconnect")
-        if keys & self.parse_fail:
+        blocked = bool(keys & self.blocked)
+        if blocked:
+            parsed, text = None, ""
+        elif keys & self.parse_fail:
             parsed, text = None, "not json"
         else:
             result = self.results[kind]
@@ -275,9 +284,10 @@ class FakeGemini:
         return gemini.LLMResult(
             parsed=parsed,
             text=text,
-            model="fake-model",
+            model="fake-image-model" if images else "fake-model",
             temperature=1.0,
             latency_ms=1,
+            blocked=blocked,
         )
 
 
