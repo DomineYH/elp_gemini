@@ -72,6 +72,24 @@ EOF
 
 ## 버전별 메모
 
+### `355bc4f` → 제시 그림 (#508)
+
+**반드시 할 것**
+
+- **`.env`:** 넣을 것은 없습니다. 새 설정 5개(`GEMINI_SIM_IMAGE_MODEL`, `GEMINI_SIM_IMAGE_THINKING`, `GEMINI_SIM_IMAGE_TIMEOUT_MS`, `SIM_PICTURES_DIR`, `SIM_PICTURE_MAX_BYTES`)는 기본값이 있습니다. `GEMINI_SIM_IMAGE_THINKING`에 `minimal`·`low`·`medium`·`high` 밖의 값을 넣으면 앱이 시작하지 못합니다.
+- **이미지 모델 권한:** 운영 `GOOGLE_API_KEY`로 `gemini-4-hydrogen`(`GEMINI_SIM_IMAGE_MODEL`)을 한 번 불러 되는지 확인합니다. 안 되면 그림이 붙은 턴만 실패합니다.
+- **DB:** 구조 변경이 없습니다. 그림 정보는 교사 발화 행의 `structured`에 들어갑니다.
+
+**백업**
+
+- 3의 DB 백업 때 `data/simulation_pictures`(`SIM_PICTURES_DIR`)도 함께 복사합니다. 첫 그림을 저장할 때 폴더가 생깁니다.
+- 용량 점검: `du -sh data/simulation_pictures`. 그림은 계정을 삭제할 때만 지워집니다.
+
+**되돌리기**
+
+- 새 그림만 막기: `SIM_PICTURE_MAX_BYTES=0`(모든 그림이 422). 이미 저장된 그림은 그 장면에 계속 붙습니다.
+- 코드를 되돌리면 옛 코드는 `structured.picture`와 그림 파일을 무시합니다. DB는 되돌릴 것이 없습니다.
+
 ### `73f608d` → `f5fe2b1` (2026-12-01)
 
 PR #422–#505, 커밋 43개. 의존성 변경은 없습니다.
