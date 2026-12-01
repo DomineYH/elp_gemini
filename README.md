@@ -11,6 +11,10 @@ Python 3.10+ FastAPI 기반 AI 수업설계 피드백 시스템
 - **문서 관리**: 문서 업로드, 조회, 삭제, 상태 필터링, 검색
 - **관리자 대시보드**: 사용자 관리, QnA 로그, 시스템 프롬프트 관리
 
+### 수업 시뮬레이션
+
+업로드한 지도안을 장면으로 나누고 학생 페르소나를 상대로 교사 발화를 넣어 가며 수업을 미리 돌려 본 뒤 AI 피드백(가설)을 받습니다. 교사 발화에는 **제시 그림** 1장(직접 그리거나 올린 PNG·JPEG·WebP)을 붙일 수 있고, 그림은 그 장면·대상 범위의 학생 반응과 피드백 호출에 이미지 그대로 전달됩니다. 붙인 그림은 대화록·피드백·관리자 시뮬레이션 로그의 그 발화 옆에 보이며(세션 주인과 관리자만), 관리자 Markdown 내보내기에는 그림 대신 `(제시 그림 있음)`만 적힙니다. 그림 파일은 `SIM_PICTURES_DIR`(기본 `data/simulation_pictures`)에 있으므로 DB와 함께 백업합니다(`update.md`).
+
 ### 기술 스택
 - **Backend**: FastAPI (async), SQLAlchemy (async), SQLite (WAL mode)
 - **LLM**: Google Gemini API (gemini-3.1-flash-lite)
