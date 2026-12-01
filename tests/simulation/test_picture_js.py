@@ -315,3 +315,320 @@ def test_picture_notice_shown_as_status():
     """
     )
     assert out == {"with": NOTICE, "without": ""}
+
+
+# ---------- 붙이기·보내기·파일 올리기 (단위 2) ----------
+
+A100 = "A" * 100
+JPEG = "data:image/jpeg;base64," + A100
+UNREADABLE_FILE = (
+    "이 파일은 그림으로 열 수 없습니다. PNG·JPEG·WebP 파일을 올려 주세요."
+)
+TOO_BIG = "그림을 1MB 아래로 줄이지 못했습니다. 다른 그림을 올려 주세요."
+
+
+@_node
+def test_say_body_has_picture_only_when_attached():
+    out = _run(
+        r"""
+    const env = await boot();
+    await upload(env);
+    await submit(env, "t", "글", turn(null));
+    await submit(env, "t", "다음 글", turn(null));
+    out.bodies = bodies(env);
+    out.keys = out.bodies.map(b => Object.keys(b).sort());
+    """
+    )
+    assert out["bodies"][0]["picture"] == A100
+    assert out["keys"] == [
+        ["content", "phase_idx", "picture", "target_persona_id"],
+        ["content", "phase_idx", "target_persona_id"],
+    ]
+
+
+@_node
+def test_attachment_leaves_form_on_send():
+    out = _run(
+        r"""
+    const env = await boot();
+    await upload(env);
+    out.before = pic(env, "t");
+    const w = deferred();
+    await submit(env, "t", "글", w);
+    out.during = pic(env, "t");
+    await submit(env, "t", "두 번째");
+    w.settle(turn(null)); await flush();
+    out.after = pic(env, "t");
+    out.posts = bodies(env).length;
+    """
+    )
+    assert out["before"] == {"shown": True, "src": JPEG}
+    assert out["during"] == out["after"] == {"shown": False, "src": ""}
+    assert out["posts"] == 1
+
+
+@_node
+def test_503_retry_resends_text_and_picture():
+    out = _run(
+        r"""
+    const env = await boot();
+    await upload(env);
+    await submit(env, "t", "글", err(503, "MODEL_OVERLOADED", "혼잡", { "Retry-After": "0" }));
+    out.input = env.$("tInput").value; out.pic = pic(env, "t");
+    out.box = !env.$("retryBox").classList.contains("hidden");
+    env.queue.push(turn(null));
+    env.$("retryBtn").onclick(); await flush();
+    const b = bodies(env);
+    out.same = b.length === 2 && JSON.stringify(b[0]) === JSON.stringify(b[1]);
+    out.picture = b[1].picture;
+    """
+    )
+    assert out["input"] == "" and out["pic"] == {"shown": False, "src": ""}
+    assert out["box"] and out["same"] and out["picture"] == A100
+
+
+@_node
+@pytest.mark.parametrize(
+    "code", ["PICTURE_INVALID", "PICTURE_BLOCKED", "PICTURE_UNREADABLE"]
+)
+def test_422_picture_codes_restore_text_and_picture(code):
+    out = _run(
+        rf"""
+    const env = await boot();
+    await upload(env);
+    await submit(env, "t", "글", err(422, "{code}", "서버 문구 {code}"));
+    out.input = env.$("tInput").value; out.pic = pic(env, "t");
+    out.status = env.$("simStatus").textContent;
+    out.box = env.$("retryBox").classList.contains("hidden");
+    """
+    )
+    assert out == {
+        "input": "글",
+        "pic": {"shown": True, "src": JPEG},
+        "status": f"서버 문구 {code}",
+        "box": True,
+    }
+
+
+@_node
+def test_empty_text_blocked_even_with_picture():
+    out = _run(
+        r"""
+    const env = await boot();
+    await upload(env);
+    await submit(env, "t", "   ");
+    out.posts = bodies(env).length; out.status = env.$("simStatus").textContent; out.pic = pic(env, "t");
+    """
+    )
+    assert out == {
+        "posts": 0,
+        "status": "내용을 입력해 주세요.",
+        "pic": {"shown": True, "src": JPEG},
+    }
+
+
+@_node
+def test_remove_clears_attachment():
+    out = _run(
+        r"""
+    const env = await boot();
+    await upload(env);
+    env.$("tPicDel").dispatch("click");
+    out.pic = pic(env, "t"); out.focus = env.document.activeElement.id;
+    await submit(env, "t", "글", turn(null));
+    out.keys = Object.keys(bodies(env)[0]).sort();
+    """
+    )
+    assert out["pic"] == {"shown": False, "src": ""} and out["focus"] == "tUp"
+    assert "picture" not in out["keys"]
+
+
+@_node
+@pytest.mark.parametrize(
+    "w,h,size",
+    [
+        (4000, 3000, [768, 576]),
+        (3000, 4000, [576, 768]),
+        (300, 200, [300, 200]),
+    ],
+)
+def test_upload_redrawn_within_768_as_jpeg(w, h, size):
+    out = _run(
+        rf"""
+    const env = await boot();
+    env.$("tUp").dispatch("click");
+    out.clicks = env.clicks;
+    env.image = {{ ok: true, w: {w}, h: {h} }};
+    await upload(env, "t", {{ type: "image/webp" }});
+    const c = env.ctx.filter(x => x[0] === "canvas");
+    out.draw = c.filter(x => x[1] === "drawImage").map(x => x.slice(3));
+    out.fill = c.filter(x => ["fillStyle=", "fillRect"].includes(x[1])).map(x => x.slice(1));
+    out.enc = c.filter(x => x[1] === "toDataURL").map(x => x.slice(2));
+    out.revoked = env.revoked; out.value = env.$("tFile").value; out.pic = pic(env, "t");
+    """
+    )
+    assert out["clicks"] == ["tFile"]
+    assert out["draw"] == [[0, 0, *size]]
+    assert out["fill"] == [["fillStyle=", "#fff"], ["fillRect", 0, 0, *size]]
+    assert out["enc"] == [["image/jpeg", 0.85]]
+    assert out["revoked"] == ["blob:1"] and out["value"] == ""
+    assert out["pic"] == {"shown": True, "src": JPEG}
+
+
+@_node
+def test_upload_bad_file_attaches_nothing():
+    out = _run(
+        r"""
+    let env = await boot();
+    env.image.ok = false;
+    await upload(env);
+    out.bad = [env.$("simStatus").textContent, pic(env, "t").shown, env.revoked];
+    env = await boot();
+    await upload(env, "t", { type: "image/gif" });
+    out.gif = [env.$("simStatus").textContent, pic(env, "t").shown, env.objectUrls];
+    """
+    )
+    assert out["bad"] == [UNREADABLE_FILE, False, ["blob:1"]]
+    assert out["gif"] == [UNREADABLE_FILE, False, 0]
+
+
+@_node
+def test_over_limit_reencodes_then_gives_up():
+    out = _run(
+        r"""
+    let env = await boot();
+    env.b64 = (t, q) => (q === 0.85 ? 1398101 : 1398100);
+    await upload(env);
+    out.retry = [env.ctx.filter(x => x[1] === "toDataURL").map(x => x.slice(2)), pic(env, "t").src.length];
+    env = await boot();
+    env.b64 = () => 1398101;
+    await upload(env);
+    out.fail = [env.$("simStatus").textContent, pic(env, "t").shown];
+    """
+    )
+    assert out["retry"] == [
+        [["image/jpeg", 0.85], ["image/jpeg", 0.6]],
+        len("data:image/jpeg;base64,") + 1398100,
+    ]
+    assert out["fail"] == [TOO_BIG, False]
+
+
+@_node
+def test_picture_buttons_follow_say_state():
+    out = _run(
+        r"""
+    const ids = ["tDraw", "tUp", "dmDraw", "dmUp"];
+    const env = await boot();
+    out.idle = ids.map(id => env.$(id).disabled);
+    const w = deferred();
+    await submit(env, "t", "글", w);
+    out.busy = ids.map(id => env.$(id).disabled);
+    w.settle(turn(null)); await flush();
+    out.done = ids.map(id => env.$(id).disabled);
+    """
+    )
+    assert out == {"idle": [False] * 4, "busy": [True] * 4, "done": [False] * 4}
+
+
+@_node
+def test_waiting_notice_for_outgoing_picture():
+    out = _run(
+        r"""
+    let env = await boot();
+    await upload(env);
+    let w = deferred();
+    await submit(env, "t", "글", w);
+    out.class = [typings(seat(env, 0)), typings(seat(env, 1))].map(t => t[0][1]);
+
+    env = await boot();
+    openSeat(env, 0);
+    await upload(env, "dm");
+    w = deferred();
+    await submit(env, "dm", "글", w);
+    out.dm = [typings(seat(env, 0)), typings(seat(env, 1)), typings(env.$("dmFeed"))];
+
+    env = await boot();
+    await upload(env);
+    await submit(env, "t", "글", err(503, "MODEL_OVERLOADED", "혼잡", { "Retry-After": "0" }));
+    w = deferred(); env.queue.push(w);
+    env.$("retryBtn").onclick(); await flush();
+    out.retry = [typings(seat(env, 0)), typings(seat(env, 1))].map(t => t[0][1]);
+    """
+    )
+    assert out["class"] == [WAIT, WAIT]
+    seat0, seat1, dm = out["dm"]
+    assert seat0[0][1] == WAIT and seat1 == [] and dm[0][1] == WAIT
+    assert out["retry"] == [WAIT, WAIT]
+
+
+@_node
+def test_main_and_dm_attachments_are_separate():
+    out = _run(
+        r"""
+    const env = await boot();
+    openSeat(env, 0);
+    await upload(env, "dm");
+    out.open = [pic(env, "dm").shown, pic(env, "t").shown];
+    await submit(env, "dm", "1:1 글", turn(1));
+    env.$("dmClose").dispatch("click");
+    await submit(env, "t", "전체 글", turn(null));
+    out.bodies = bodies(env).map(b => [b.target_persona_id, "picture" in b]);
+    """
+    )
+    assert out["open"] == [True, False]
+    assert out["bodies"] == [[1, True], [None, False]]
+
+
+@_node
+def test_restored_dm_picture_dropped_for_other_student():
+    out = _run(
+        r"""
+    const env = await boot();
+    openSeat(env, 0);
+    await upload(env, "dm");
+    await submit(env, "dm", "글", err(422, "PICTURE_BLOCKED", "막힘"));
+    out.restored = [env.$("dmInput").value, pic(env, "dm").shown];
+    env.$("dmClose").dispatch("click");
+    openSeat(env, 1);
+    out.other = [env.$("dmInput").value, pic(env, "dm")];
+    """
+    )
+    assert out["restored"] == ["글", True]
+    assert out["other"] == ["", {"shown": False, "src": ""}]
+
+
+@_node
+def test_dm_422_restores_inside_window():
+    out = _run(
+        r"""
+    const env = await boot();
+    openSeat(env, 0);
+    await upload(env, "dm");
+    await submit(env, "dm", "글", err(422, "PICTURE_INVALID", "형식"));
+    out.s = [env.$("dmTurnNote").textContent, env.$("simStatus").textContent, env.$("dmInput").value, pic(env, "dm")];
+    """
+    )
+    assert out["s"] == ["형식", "", "글", {"shown": True, "src": JPEG}]
+
+
+def _form(html: str, fid: str) -> str:
+    m = re.search(rf'<form id="{fid}".*?</form>', html, re.S)
+    assert m, fid
+    return m.group(0)
+
+
+def test_markup_names_and_notice():
+    html = TEMPLATE.read_text(encoding="utf-8")
+    for fid, k in [("tForm", "t"), ("dmForm", "dm")]:
+        form = _form(html, fid)
+        for text in [
+            ">그림 그리기<",
+            ">파일 올리기<",
+            ">그림 떼기<",
+            ">실제 학생의 얼굴·이름이 보이는 사진은 올리지 마세요<",
+            f'id="{k}File" accept="image/png,image/jpeg,image/webp"',
+            f'aria-describedby="{k}PicNote"',
+            f'id="{k}PicNote"',
+            'alt="붙인 제시 그림"',
+        ]:
+            assert form.count(text) == 1, (fid, text)
