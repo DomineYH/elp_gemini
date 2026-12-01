@@ -5,7 +5,7 @@
 {% block head %}{% include "user/_sim_style.html" %}{% endblock %}
 
 {% block content %}
-<div class="pb-40 sm:pb-28">
+<div class="pb-40 sm:pb-28 sim-room">
     <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div class="min-w-0">
             <p class="eyebrow">2 / 4 · 수업 시뮬레이션</p>
@@ -78,7 +78,17 @@
         </div>
         <div id="dmFeed" class="flex-1 overflow-y-auto p-4 space-y-2 bg-gray-50" style="min-height:min(12rem,max(3rem,calc(85vh - 16.5rem)))"></div>
         <p id="dmTurnNote" class="note text-center break-keep border-t px-3 pt-2 mb-1" role="status"></p>
-        <form id="dmForm" class="px-3 pb-3 flex items-end gap-2 bg-white">
+        <form id="dmForm" class="px-3 pb-3 flex flex-wrap items-end gap-2 bg-white">
+            <div class="w-full flex flex-wrap items-center gap-2">
+                <button type="button" id="dmDraw" disabled class="text-xs px-3 py-2 rounded-lg border text-gray-600 hover:bg-gray-50 shrink-0">그림 그리기</button>
+                <button type="button" id="dmUp" disabled aria-describedby="dmPicNote" class="text-xs px-3 py-2 rounded-lg border text-gray-600 hover:bg-gray-50 shrink-0">파일 올리기</button>
+                <input type="file" id="dmFile" accept="image/png,image/jpeg,image/webp" class="hidden" tabindex="-1" aria-hidden="true">
+                <span id="dmPic" class="hidden flex items-center gap-2">
+                    <img id="dmPicImg" class="pic-thumb" alt="붙인 제시 그림">
+                    <button type="button" id="dmPicDel" class="text-xs px-2 py-1 rounded border bg-white text-gray-700 hover:bg-gray-50 shrink-0">그림 떼기</button>
+                </span>
+                <span id="dmPicNote" class="note break-keep">실제 학생의 얼굴·이름이 보이는 사진은 올리지 마세요</span>
+            </div>
             <label for="dmInput" class="sr-only">이 학생에게 말하기</label>
             <textarea id="dmInput" rows="1" maxlength="2000" placeholder="이 학생에게만 말하기"
                 class="flex-1 min-w-0 resize-none px-3 py-2 text-sm border rounded-lg focus:outline-none"></textarea>
@@ -96,6 +106,16 @@
         </div>
     </div>
     <form id="tForm" class="container mx-auto max-w-3xl bg-white border rounded-2xl shadow-lg p-2 flex flex-wrap justify-end items-end gap-2">
+        <div class="w-full flex flex-wrap items-center gap-2">
+            <button type="button" id="tDraw" disabled class="text-xs px-3 py-2 rounded-lg border text-gray-600 hover:bg-gray-50 shrink-0">그림 그리기</button>
+            <button type="button" id="tUp" disabled aria-describedby="tPicNote" class="text-xs px-3 py-2 rounded-lg border text-gray-600 hover:bg-gray-50 shrink-0">파일 올리기</button>
+            <input type="file" id="tFile" accept="image/png,image/jpeg,image/webp" class="hidden" tabindex="-1" aria-hidden="true">
+            <span id="tPic" class="hidden flex items-center gap-2">
+                <img id="tPicImg" class="pic-thumb" alt="붙인 제시 그림">
+                <button type="button" id="tPicDel" class="text-xs px-2 py-1 rounded border bg-white text-gray-700 hover:bg-gray-50 shrink-0">그림 떼기</button>
+            </span>
+            <span id="tPicNote" class="note break-keep">실제 학생의 얼굴·이름이 보이는 사진은 올리지 마세요</span>
+        </div>
         <span class="hidden sm:inline text-xs px-2 py-2 rounded-lg bg-gray-100 text-gray-600 shrink-0 whitespace-nowrap" title="학생 개인에게는 좌석을 클릭해 말하기">전체에게</span>
         <label for="tInput" class="sr-only">교사 발화</label>
         <textarea id="tInput" rows="1" maxlength="2000" placeholder="전체 학생에게 말하기" disabled
@@ -106,6 +126,33 @@
             class="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed text-white text-sm font-semibold px-4 py-2 rounded-lg shrink-0">말하기</button>
     </form>
     <p id="finishedNote" class="hidden container mx-auto max-w-3xl bg-white border rounded-2xl shadow-lg p-3 text-center text-sm">종료된 시뮬레이션입니다. <a href="/simulation/sessions/{{ sid }}/transcript" class="text-blue-600 underline font-semibold">대화록 보기</a></p>
+</div>
+
+<!-- 제시 그림 그리기 창 (#509): 두 입력줄이 함께 쓴다 -->
+<div id="drawModal" class="hidden fixed inset-0 z-[60] bg-black/40 flex items-center justify-center" style="padding:16px">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[85vh] flex flex-col overflow-y-auto p-4" role="dialog" aria-modal="true" aria-labelledby="drawTitle">
+        <div class="flex items-center justify-between gap-3 mb-3">
+            <p id="drawTitle" class="font-semibold text-sm">그림 그리기</p>
+            <button type="button" id="drawClose" class="text-gray-500 hover:text-gray-800 p-1" aria-label="닫기">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 mb-3" role="group" aria-label="그리기 도구">
+            <button type="button" id="drawBlack" aria-pressed="true" class="draw-tool text-xs px-3 py-2 rounded-lg border text-gray-600 hover:bg-gray-50"><span class="inline-block w-2.5 h-2.5 rounded-full mr-2" style="background:#111827" aria-hidden="true"></span>검정 펜</button>
+            <button type="button" id="drawRed" aria-pressed="false" class="draw-tool text-xs px-3 py-2 rounded-lg border text-gray-600 hover:bg-gray-50"><span class="inline-block w-2.5 h-2.5 rounded-full mr-2" style="background:#dc2626" aria-hidden="true"></span>빨강 펜</button>
+            <button type="button" id="drawBlue" aria-pressed="false" class="draw-tool text-xs px-3 py-2 rounded-lg border text-gray-600 hover:bg-gray-50"><span class="inline-block w-2.5 h-2.5 rounded-full mr-2" style="background:#1d4ed8" aria-hidden="true"></span>파랑 펜</button>
+            <button type="button" id="drawEraser" aria-pressed="false" class="draw-tool text-xs px-3 py-2 rounded-lg border text-gray-600 hover:bg-gray-50">지우개</button>
+            <button type="button" id="drawUndo" class="draw-tool text-xs px-3 py-2 rounded-lg border text-gray-600 hover:bg-gray-50">되돌리기</button>
+            <button type="button" id="drawClear" class="draw-tool text-xs px-3 py-2 rounded-lg border text-gray-600 hover:bg-gray-50">전체 지우기</button>
+        </div>
+        <canvas id="drawCanvas" class="draw-canvas" width="768" height="576" aria-label="그림 그리는 곳. 마우스·터치·펜으로 그립니다"></canvas>
+        <p class="note mt-2">캔버스를 쓰기 어려우면 닫고 '파일 올리기'로 그림 파일을 붙일 수 있습니다.</p>
+        <p id="drawNote" class="note" role="status"></p>
+        <div class="flex items-center justify-end gap-2 mt-3">
+            <button type="button" id="drawCancel" class="text-sm px-4 py-2 rounded-lg border text-gray-700 hover:bg-gray-50">취소</button>
+            <button type="button" id="drawOk" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg">그림 붙이기</button>
+        </div>
+    </div>
 </div>
 {% endblock %}
 
@@ -126,6 +173,7 @@
     let dmPersona = null;
     // 실패해 1:1 입력칸에 되돌린 글과 그 학생. 손대지 않은 채 다른 학생 창을 열면 지운다.
     // 교사가 입력칸을 고치거나 1:1 글을 보내면 버린다 (#415)
+    // 함께 되돌린 그림은 글을 고쳐도 남겨, 다른 학생 창을 열 때 아직 붙어 있으면 뗀다 (#509)
     let restoredDM = null;
     // '지도안 발문'으로 넣고 손대지 않은 글과 그 장면. 장면이 바뀌면 지우고, 고치거나 보내면 버린다 (#433)
     let hinted = null;
@@ -239,16 +287,39 @@
         return box;
     }
 
-    function teacherBubble(u) {
+    // 그릴 때마다 <img>를 새로 만들면 no-store인 그림을 다시 받고 깜빡인다. 자리마다 한 번 만든 것을 다시 쓴다 (#509)
+    const picNodes = new Map();
+    function pictureImg(u, where) {
+        const key = where + ":" + u.id;
+        if (!picNodes.has(key)) {
+            const img = el("img", "pic");
+            img.alt = "제시 그림";
+            img.loading = "lazy";
+            img.src = u.picture_url;
+            picNodes.set(key, img);
+        }
+        return picNodes.get(key);
+    }
+    // 이 학생 호출에 제시 그림이 붙는가: 지금 보내는 그림, 또는 이 장면의 전체 발화·이 학생 1:1 발화의 그림 (#509)
+    const withPicture = new WeakSet();
+    function seesPicture(p, pending) {
+        return withPicture.has(pending) || phaseUtterances().some(u =>
+            u.picture_url && (u.target_persona_id == null || u.target_persona_id === p.id));
+    }
+
+    function teacherBubble(u, p) {
         const box = el("div", "bubble teacher in text-xs self-end", teacherText(u));
         box.style.cssText = "padding:.35rem .7rem;border-radius:10px;max-width:90%";
+        if (u.picture_url) box.append(pictureImg(u, p.id));
         return box;
     }
 
-    function typing(persona) {
+    function typing(persona, picture) {
         const box = el("div", "bubble " + persona.color_key + " typing in");
-        box.setAttribute("aria-label", persona.display_name + " 반응 생성 중");
+        box.setAttribute("aria-label", persona.display_name + " 반응 생성 중" + (picture ? " · 그림을 보고 있어요" : ""));
         box.append(el("span"), el("span"), el("span"));
+        // 그림이 붙은 호출은 이미지 모델이라 더 걸린다. span이면 점으로 그려지므로 p로 둔다 (#509)
+        if (picture) box.append(el("p", "note", "그림을 보고 있어요… 조금 더 걸릴 수 있어요."));
         return box;
     }
 
@@ -270,6 +341,7 @@
         if (state.session.status !== "running") return;
         if (restoredDM && restoredDM.id !== p.id) {
             if (dmInput.value === restoredDM.content) dmInput.value = "";
+            if (restoredDM.picture && pics.dm === restoredDM.picture) setPic("dm", null);
             restoredDM = null;
         }
         dmPersona = p;
@@ -342,7 +414,9 @@
             const row = el("div", "flex " + (u.speaker_type === "teacher" ? "justify-end" : "justify-start"));
             if (u.speaker_type === "teacher") {
                 const text = u.target_persona_id == null ? "(전체에게) " + u.content : u.content;
-                row.append(el("div", "bubble teacher in max-w-[85%]", text));
+                const box = el("div", "bubble teacher in max-w-[85%]", text);
+                if (u.picture_url) box.append(pictureImg(u, "dm"));
+                row.append(box);
             } else {
                 const box = bubble(p, u, u === last);
                 box.classList.add("max-w-[85%]");
@@ -351,7 +425,7 @@
             }
             feed.append(row);
         });
-        if (pending.has(p.id)) feed.append(typing(p));
+        if (pending.has(p.id)) feed.append(typing(p, seesPicture(p, pending)));
         feed.scrollTop = feed.scrollHeight;
     }
 
@@ -365,6 +439,7 @@
         $("tSend").disabled = !canSay;
         dmModal.querySelector("button[type=submit]").disabled = !canSay;
         $("hintBtn").disabled = !running;
+        ["tDraw", "tUp", "dmDraw", "dmUp"].forEach(id => { $(id).disabled = !canSay; });
         // 오류 문구는 1:1 창이 열려 있으면 창 안의 줄에만 쓴다. 두 줄이 같은 글을 함께 읽히지 않게 한다 (#408)
         // 다른 학생 몫의 재시도 오류는 상자와 함께 본 화면에 (#411)
         const away = retryElsewhere() && statusText === retryText;
@@ -429,6 +504,7 @@
         const teacherLast = $("teacherLast");
         teacherLast.textContent = teacher ? teacherText(teacher) : "";
         teacherLast.classList.toggle("hidden", !teacher);
+        if (teacher && teacher.picture_url) teacherLast.append(pictureImg(teacher, "top"));
 
         const agreed = new Set(state.agreement.agreed_persona_ids);
         $("agreeCount").textContent = state.agreement.count + " / " + state.agreement.total;
@@ -456,8 +532,8 @@
             const mine = seatUtterances(utts, p);
             const last = mine.filter(u => u.speaker_type === "student").pop();
             mine.forEach(u =>
-                feed.append(u.speaker_type === "teacher" ? teacherBubble(u) : bubble(p, u, u === last)));
-            if (pending.has(p.id)) feed.append(typing(p));
+                feed.append(u.speaker_type === "teacher" ? teacherBubble(u, p) : bubble(p, u, u === last)));
+            if (pending.has(p.id)) feed.append(typing(p, seesPicture(p, pending)));
             seat.append(head, understandBar(p, state.agreement.understanding[p.id], agreed.has(p.id)), feed);
             if (p.adapted_profile.behavior_summary) {
                 seat.append(el("p", "note", p.adapted_profile.behavior_summary));
@@ -484,6 +560,8 @@
             .concat(turn.utterances).sort((a, b) => a.seq - b.seq);
         state.agreement = turn.agreement;
         state.session.teacher_turns_used = turn.teacher_turns_used;
+        // 뒷단이 제시 그림 때문에 반응을 못 만들었을 수 있다고 알리면 그 문구를 보인다(말하기·다시 생성 공통) (#509)
+        if (turn.picture_notice) showStatus(turn.picture_notice);
     }
 
     let retryTimer = null;
@@ -562,19 +640,25 @@
         });
     }
 
-    function say(content, targetId, input) {
+    function say(content, targetId, input, key, picture) {
         const pending = new Set(state.personas.filter(p => targetId === null || p.id === targetId).map(p => p.id));
+        if (picture) withPicture.add(pending);
         return run(pending, async () => {
             let turn;
+            const body = { content, target_persona_id: targetId, phase_idx: state.session.current_phase_idx };
+            // 그림이 없으면 picture 키를 넣지 않는다. 그림 없는 발화의 요청은 전과 같다 (#509)
+            if (picture) body.picture = picture.slice(picture.indexOf(",") + 1);
             try {
-                turn = await api("POST", API + "/say", { content, target_persona_id: targetId, phase_idx: state.session.current_phase_idx });
+                turn = await api("POST", API + "/say", body);
             } catch (err) {
                 // 실패하면 보낸 글을 입력칸에 되돌린다. 재시도 상자가 같은 글을 다시 보내는 429·503,
                 // 그 사이 다른 글이 든 입력칸, 창이 닫혔거나 다른 학생으로 바뀐 1:1 입력칸은 건드리지 않는다 (#415)
                 const same = targetId === null || (dmPersona && dmPersona.id === targetId);
                 if (err.retryAfter === undefined && same && !input.value) {
                     input.value = content;
-                    if (targetId !== null) restoredDM = { id: targetId, content };
+                    // 그 사이 다른 그림이 붙었으면 그대로 둔다 (#509)
+                    if (picture && !pics[key]) setPic(key, picture);
+                    if (targetId !== null) restoredDM = { id: targetId, content, picture };
                 }
                 throw err;
             }
@@ -614,7 +698,192 @@
         if (fresh && phaseUtterances().length === 0) await enterCurrentPhase();
     }
 
-    function bindInput(form, input, target) {
+    // 입력줄("t" 전체, "dm" 1:1)마다 붙인 그림 1장(data URL) 또는 null. 보낼 때 꺼내고, 재시도 없는 실패면 글과 함께 되돌린다 (#509)
+    const pics = { t: null, dm: null };
+    // 입력줄마다 처리 중인 파일 표식. 마지막에 고른 파일만 붙이고, 처리 중에는 보내지 않는다 (#509)
+    const picJob = { t: null, dm: null };
+    const PIC_WAIT = "그림을 준비하고 있어요. 잠시 뒤 다시 보내 주세요.";
+    // 처리 중에도 "그림 떼기"는 보이고, 썸네일은 그림이 있을 때만 보인다 (#509)
+    function setPic(key, url) {
+        pics[key] = url;
+        $(key + "Pic").classList.toggle("hidden", !url && !picJob[key]);
+        $(key + "PicImg").classList.toggle("hidden", !url);
+        if (url) $(key + "PicImg").src = url;
+        else $(key + "PicImg").removeAttribute("src");
+    }
+    // 처리 중인 파일을 버린다. 그 파일 때문에 띄운 준비 안내도 지운다 (#509)
+    function cancelPicJob(key) {
+        if (picJob[key] && statusText === PIC_WAIT) showStatus("");
+        picJob[key] = null;
+    }
+    const PIC_SIDE = 768;
+    // 서버 한도 1MiB의 base64 길이(1,398,104자)보다 4자 작게 잡는다 (#509)
+    const PIC_B64_MAX = 1398100;
+    // 캔버스 → data URL. 한도를 넘으면 JPEG 품질을 낮춰 한 번 더 해 보고, 그래도 넘으면 null (#509)
+    function encodePicture(canvas, type) {
+        for (const [t, q] of [[type, 0.85], ["image/jpeg", 0.6]]) {
+            const url = canvas.toDataURL(t, q);
+            if (url.length - url.indexOf(",") - 1 <= PIC_B64_MAX) return url;
+        }
+        return null;
+    }
+    // 올린 파일은 종류·크기와 상관없이 긴 변 768px 이하로 다시 그려 JPEG로 보낸다(방향 보정, 촬영 정보 제거) (#509)
+    async function attachFile(key, file) {
+        if (!file) return;
+        const job = picJob[key] = {};
+        setPic(key, pics[key]);
+        let url = null;
+        try {
+            if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error("type");
+            url = URL.createObjectURL(file);
+            const img = new Image();
+            img.src = url;
+            // 못 풀면 여기서 던진다. onload는 빈 그림을 조용히 붙일 수 있다 (#509)
+            await img.decode();
+            if (picJob[key] !== job) return;
+            const scale = Math.min(1, PIC_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+            const ctx = canvas.getContext("2d");
+            // 투명한 곳이 JPEG에서 검게 되지 않게 흰 바탕을 깐다 (#509)
+            ctx.fillStyle = "#fff";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.imageSmoothingQuality = "high";
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const pic = encodePicture(canvas, "image/jpeg");
+            if (pic) setPic(key, pic);
+            showStatus(pic ? "" : "그림을 1MB 아래로 줄이지 못했습니다. 다른 그림을 올려 주세요.");
+        } catch {
+            if (picJob[key] === job) showStatus("이 파일은 그림으로 열 수 없습니다. PNG·JPEG·WebP 파일을 올려 주세요.");
+        } finally {
+            if (url) URL.revokeObjectURL(url);
+            if (picJob[key] === job) {
+                picJob[key] = null;
+                setPic(key, pics[key]);
+            }
+        }
+    }
+    ["t", "dm"].forEach(key => {
+        $(key + "Up").addEventListener("click", () => $(key + "File").click());
+        $(key + "File").addEventListener("change", e => {
+            const file = e.target.files[0];
+            // 같은 파일을 다시 골라도 change가 오게 비운다 (#509)
+            e.target.value = "";
+            attachFile(key, file);
+        });
+        $(key + "PicDel").addEventListener("click", () => { cancelPicJob(key); setPic(key, null); $(key + "Up").focus(); });
+        $(key + "Draw").addEventListener("click", () => openDraw(key));
+    });
+
+    // 그리기 창 (#509). getContext 등 캔버스 호출은 사용자 동작 처리기 안에서만 한다
+    const drawModal = $("drawModal"), drawCanvas = $("drawCanvas");
+    const DRAW_TOOLS = { drawBlack: ["#111827", 4], drawRed: ["#dc2626", 4], drawBlue: ["#1d4ed8", 4], drawEraser: ["#ffffff", 28] };
+    // drawFor: 그림을 붙일 입력줄("t"/"dm"), strokes: 되돌리기용 획 목록({clear}는 전체 지우기), stroke: 긋는 중인 획
+    let drawFor = null, drawTool = "drawBlack", strokes = [], stroke = null;
+
+    function drawPath(s, from) {
+        const ctx = drawCanvas.getContext("2d");
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = s.width;
+        ctx.lineCap = ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(...s.pts[from]);
+        // 길이 0인 선은 그리지 않는 브라우저가 있어 점 하나는 살짝 옮겨 긋는다 (#509)
+        if (s.pts.length === 1) ctx.lineTo(s.pts[0][0] + 0.01, s.pts[0][1]);
+        s.pts.slice(from + 1).forEach(pt => ctx.lineTo(...pt));
+        ctx.stroke();
+    }
+    function redraw() {
+        const ctx = drawCanvas.getContext("2d");
+        // 투명 바탕은 모델·JPEG에서 검게 보이므로 흰색으로 칠한다 (#509)
+        const blank = () => { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, drawCanvas.width, drawCanvas.height); };
+        blank();
+        strokes.forEach(s => (s.clear ? blank() : drawPath(s, 0)));
+    }
+    // 보이는 크기와 비트맵(768×576)이 다르므로 비율로 옮긴다. devicePixelRatio는 곱하지 않는다(보내는 그림이 768px을 넘지 않게) (#509)
+    function drawPoint(e) {
+        const r = drawCanvas.getBoundingClientRect();
+        return [(e.clientX - r.left) * drawCanvas.width / r.width, (e.clientY - r.top) * drawCanvas.height / r.height];
+    }
+    drawCanvas.addEventListener("pointerdown", e => {
+        // 긋는 중의 두 번째 손가락, 왼쪽이 아닌 마우스 버튼은 무시한다 (#509)
+        if (stroke || e.button > 0) return;
+        e.preventDefault();
+        // 캔버스 밖으로 나가도 move·up을 받는다 (#509)
+        drawCanvas.setPointerCapture(e.pointerId);
+        const [color, width] = DRAW_TOOLS[drawTool];
+        stroke = { id: e.pointerId, color, width, pts: [drawPoint(e)] };
+        strokes.push(stroke);
+        drawPath(stroke, 0);
+    });
+    drawCanvas.addEventListener("pointermove", e => {
+        if (!stroke || e.pointerId !== stroke.id) return;
+        stroke.pts.push(drawPoint(e));
+        drawPath(stroke, stroke.pts.length - 2);
+    });
+    ["pointerup", "pointercancel", "lostpointercapture"].forEach(type =>
+        drawCanvas.addEventListener(type, e => { if (stroke && e.pointerId === stroke.id) stroke = null; }));
+
+    function pickTool(id) {
+        drawTool = id;
+        Object.keys(DRAW_TOOLS).forEach(t => $(t).setAttribute("aria-pressed", String(t === id)));
+    }
+    Object.keys(DRAW_TOOLS).forEach(id => $(id).addEventListener("click", () => pickTool(id)));
+    $("drawUndo").addEventListener("click", () => { stroke = null; strokes.pop(); redraw(); });
+    // 전체 지우기도 획 목록에 넣어 되돌릴 수 있게 한다 (#509)
+    $("drawClear").addEventListener("click", () => { stroke = null; strokes.push({ clear: true }); redraw(); });
+
+    // 매번 빈 캔버스로 연다(이전 그림에 덧그리기는 범위 밖) (#509)
+    function openDraw(key) {
+        drawFor = key;
+        strokes = [];
+        stroke = null;
+        redraw();
+        $("drawNote").textContent = "";
+        drawModal.classList.remove("hidden");
+        $(drawTool).focus();
+    }
+    function closeDraw() {
+        const opener = $(drawFor + "Draw");
+        drawFor = null;
+        stroke = null;
+        drawModal.classList.add("hidden");
+        opener.focus();
+    }
+    // 바깥(어두운 곳) 클릭으로는 닫지 않는다. 캔버스 밖에서 끝난 획의 click이 배경에 떨어져 그림이 사라진다 (#509)
+    function cancelDraw() {
+        if (strokes.length && !confirm("그린 그림을 버릴까요?")) return;
+        closeDraw();
+    }
+    $("drawClose").addEventListener("click", cancelDraw);
+    $("drawCancel").addEventListener("click", cancelDraw);
+    $("drawOk").addEventListener("click", () => {
+        const last = strokes[strokes.length - 1];
+        if (!last || last.clear) {
+            $("drawNote").textContent = "그린 내용이 없습니다.";
+            return;
+        }
+        const pic = encodePicture(drawCanvas, "image/png");
+        if (!pic) {
+            $("drawNote").textContent = "그림을 1MB 아래로 줄이지 못했습니다. 조금 지우고 다시 해 주세요.";
+            return;
+        }
+        cancelPicJob(drawFor);
+        setPic(drawFor, pic);
+        closeDraw();
+    });
+    // Tab이 창 뒤 화면으로 나가지 않게 처음과 끝을 잇는다 (#509)
+    drawModal.addEventListener("keydown", e => {
+        if (e.key !== "Tab") return;
+        const [from, to] = e.shiftKey ? ["drawClose", "drawOk"] : ["drawOk", "drawClose"];
+        if (document.activeElement === $(from)) {
+            e.preventDefault();
+            $(to).focus();
+        }
+    });
+
+    function bindInput(form, input, target, key) {
         form.addEventListener("submit", e => {
             e.preventDefault();
             const text = input.value.trim();
@@ -624,10 +893,16 @@
                 input.focus();
                 return;
             }
+            if (picJob[key]) {
+                showStatus(PIC_WAIT);
+                return;
+            }
             input.value = "";
             if (input === dmInput) restoredDM = null;
             else hinted = null;
-            say(text, target(), input);
+            const picture = pics[key];
+            if (picture) setPic(key, null);
+            say(text, target(), input, key, picture);
         });
         input.addEventListener("keydown", e => {
             if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -637,9 +912,9 @@
         });
     }
 
-    bindInput($("tForm"), tInput, () => null);
-    bindInput($("dmForm"), dmInput, () => dmPersona && dmPersona.id);
-    dmInput.addEventListener("input", () => { restoredDM = null; });
+    bindInput($("tForm"), tInput, () => null, "t");
+    bindInput($("dmForm"), dmInput, () => dmPersona && dmPersona.id, "dm");
+    dmInput.addEventListener("input", () => { if (restoredDM) restoredDM.content = null; });
     tInput.addEventListener("input", () => { hinted = null; });
     $("hintBtn").addEventListener("click", () => {
         tInput.value = currentPhase().teacher_prompt;
@@ -659,7 +934,12 @@
     });
     $("dmClose").addEventListener("click", closeDM);
     dmModal.addEventListener("click", e => { if (e.target === dmModal) closeDM(); });
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && dmPersona) closeDM(); });
+    // 그리기 창이 열려 있으면 Esc는 그 창만 닫는다(1:1 창은 그대로) (#509)
+    document.addEventListener("keydown", e => {
+        if (e.key !== "Escape") return;
+        if (drawFor) cancelDraw();
+        else if (dmPersona) closeDM();
+    });
 
     async function init() {
         try {

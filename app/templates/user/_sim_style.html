@@ -49,6 +49,16 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .timeline li.p3::before{background:var(--p3)}.timeline li.p4::before{background:var(--p4)}
 .timeline li.p5::before{background:var(--p5)}.timeline li.p6::before{background:var(--p6)}
 .timeline li.teacher::before{background:var(--teacher)}
+/* 제시 그림 (#509) */
+.pic{display:block;max-width:100%;max-height:12rem;margin:.4rem auto 0;border-radius:8px;background:#fff}
+.seat .pic{max-height:6rem}
+.pic-thumb{height:3rem;width:auto;max-width:6rem;object-fit:contain;border:1px solid var(--line);border-radius:6px;background:#fff}
+/* 하단 입력줄에 그림 도구 줄이 더해져 높아진 만큼 바닥 여백을 늘린다 (#509) */
+.sim-room{padding-bottom:16rem}
+@media (min-width:640px){.sim-room{padding-bottom:10rem}}
+/* touch-action:none 이 없으면 터치로 긋다가 화면이 끌린다. 테두리는 좌표 계산에 끼지 않게 box-shadow (#509) */
+.draw-canvas{display:block;margin:0 auto;width:100%;max-width:calc((85vh - 13rem)*4/3);min-width:10rem;height:auto;touch-action:none;cursor:crosshair;background:#fff;border-radius:8px;box-shadow:0 0 0 1px var(--line)}
+.draw-tool[aria-pressed="true"]{background:var(--teacher-soft);border-color:var(--teacher);color:var(--teacher)}
 .print-only{display:none}
 /* 인쇄·PDF 저장 (#279): 탭으로 숨긴 패널도 펼치고, 탐색용 요소는 뺀다 */
 @media print{
