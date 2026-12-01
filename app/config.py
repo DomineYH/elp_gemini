@@ -3,7 +3,7 @@
 Pydantic Settings를 사용한 환경 변수 관리
 """
 
-from typing import List
+from typing import List, Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -80,6 +80,24 @@ class Settings(BaseSettings):
     )
     SIM_MAX_PERSONAS: int = Field(
         default=6, description="시뮬레이션 최대 학생 수"
+    )
+    # 제시 그림이 붙은 시뮬레이션 호출만 이미지 모델로 보낸다 (#507, #508)
+    GEMINI_SIM_IMAGE_MODEL: str = Field(
+        default="gemini-4-hydrogen",
+        description="제시 그림이 붙은 시뮬레이션 호출의 모델",
+    )
+    GEMINI_SIM_IMAGE_THINKING: Literal["minimal", "low", "medium", "high"] = (
+        Field(default="low", description="이미지 호출의 thinking_level")
+    )
+    GEMINI_SIM_IMAGE_TIMEOUT_MS: int = Field(
+        default=60_000, description="이미지 호출의 요청 타임아웃(ms)"
+    )
+    SIM_PICTURES_DIR: str = Field(
+        default="./data/simulation_pictures",
+        description="제시 그림 저장 폴더(공개 정적 폴더 밖)",
+    )
+    SIM_PICTURE_MAX_BYTES: int = Field(
+        default=1_048_576, description="제시 그림 1장 최대 크기(바이트)"
     )
 
     # File Search

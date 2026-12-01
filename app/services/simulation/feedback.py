@@ -19,6 +19,7 @@ from app.services.simulation import (
     gemini,
     guidelines,
     lessonplan_source,
+    pictures,
     session_service,
 )
 from app.services.simulation.errors import SimulationError
@@ -43,6 +44,8 @@ TRANSITIONS = {
     "skip": "교사 개입 전 전이(Skip)",
     "end": "수업 종료",
 }
+# 피드백 호출에 붙이는 세션의 최근 제시 그림 수 (#508)
+PICTURE_CAP = 10
 
 
 async def build_inputs(db: AsyncSession, session: SimulationSession) -> str:
@@ -98,6 +101,9 @@ async def build_inputs(db: AsyncSession, session: SimulationSession) -> str:
             to = names.get(u.target_persona_id)
             speaker = f"교사({to + '에게' if to else '전체'}) #{u.seq}"
             content = u.content
+            if pictures.of(u):
+                # 첨부한 그림의 라벨 [제시 그림 #seq]와 같은 번호 (#508)
+                content += f" (제시 그림 #{u.seq})"
         else:
             speaker = names[u.persona_id]
             content = (
@@ -240,22 +246,37 @@ async def call_model(db: AsyncSession, session: SimulationSession, system: str):
     user = await build_inputs(db, session)
     # 1:1 교사 발화가 있으면 ④를 비우지 못하는 스키마를 쓴다. 기준은 _quote_actual과 같다 (#406)
     names = {p.id for p in await session_service._personas(db, session.id)}
+    utterances = await session_service._utterances(db, session.id)
     one_on_one = any(
         u.speaker_type == "teacher" and u.target_persona_id in names
-        for u in await session_service._utterances(db, session.id)
+        for u in utterances
     )
-    [result] = await gemini.call_many(
-        [
-            {
-                "kind": "feedback",
-                "system": system,
-                "user": user,
-                "schema": (
-                    FeedbackResultWithSupports if one_on_one else FeedbackResult
-                ),
-            }
-        ]
-    )
+    call = {
+        "kind": "feedback",
+        "system": system,
+        "user": user,
+        "schema": FeedbackResultWithSupports if one_on_one else FeedbackResult,
+    }
+    images = []
+    for u in [u for u in utterances if pictures.of(u)][-PICTURE_CAP:]:
+        data = await asyncio.to_thread(pictures.read, session, u)
+        if data is not None:
+            images.append(
+                (f"[제시 그림 #{u.seq}]", data, pictures.of(u)["mime"])
+            )
+    if images:
+        call["images"] = images
+    try:
+        [result] = await gemini.call_many([call])
+        retry = result.parsed is None and result.blocked and images
+    except SimulationError as e:
+        if e.code != "PICTURE_UNREADABLE":
+            raise
+        retry = True
+    if retry:
+        # 그림 때문에 막히거나 읽히지 않은 피드백은 그림 없이 한 번 더 부른다. 아니면 이 세션은 계속 실패다 (#508)
+        call.pop("images")
+        [result] = await gemini.call_many([call])
     if result.parsed is None:
         # minItems를 지키지 않는 모델이면 예전처럼 빈 ④로 받는다(502로 만들지 않는다)
         result = dataclasses.replace(

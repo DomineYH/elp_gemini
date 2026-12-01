@@ -13,6 +13,7 @@ from typing import Literal
 
 import httpx
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel, ValidationError
 
@@ -38,6 +39,8 @@ class LLMResult:
     model: str
     temperature: float
     latency_ms: int
+    # 프롬프트가 차단됨(prompt_feedback.block_reason) (#508)
+    blocked: bool = False
 
 
 @lru_cache(maxsize=1)
@@ -102,12 +105,32 @@ def call_structured(
     user: str,
     schema: type[BaseModel],
     persona_key: str | None = None,
+    images: list[tuple[str, bytes, str]] = (),
 ) -> LLMResult:
-    """kind·persona_key는 가짜 픽스처와 로그용.
+    """kind·persona_key는 가짜 픽스처와 로그용. images = (라벨, 바이트, MIME).
 
     GeminiQuotaExhausted / GeminiServerOverloaded는 그대로 올린다.
     """
-    model = settings.GEMINI_SIM_MODEL
+    # 그림이 붙은 호출만 이미지 모델·thinking·짧은 시간 제한으로 보낸다 (#507, #508)
+    model = (
+        settings.GEMINI_SIM_IMAGE_MODEL if images else settings.GEMINI_SIM_MODEL
+    )
+    contents, extra = user, {}
+    if images:
+        contents = [user]
+        for label, data, mime in images:
+            contents += [
+                label,
+                types.Part.from_bytes(data=data, mime_type=mime),
+            ]
+        extra = {
+            "thinking_config": types.ThinkingConfig(
+                thinking_level=settings.GEMINI_SIM_IMAGE_THINKING
+            ),
+            "http_options": types.HttpOptions(
+                timeout=settings.GEMINI_SIM_IMAGE_TIMEOUT_MS
+            ),
+        }
 
     @retry_on_resource_exhausted(
         max_attempts=3, initial_wait=2.0, max_wait=16.0
@@ -117,12 +140,13 @@ def call_structured(
         client = _client()
         return client.models.generate_content(
             model=model,
-            contents=user,
+            contents=contents,
             config=types.GenerateContentConfig(
                 system_instruction=system,
                 temperature=TEMPERATURE,
                 response_mime_type="application/json",
                 response_schema=schema,
+                **extra,
             ),
         )
 
@@ -141,6 +165,11 @@ def call_structured(
         model=model,
         temperature=TEMPERATURE,
         latency_ms=latency_ms,
+        blocked=bool(
+            getattr(
+                getattr(response, "prompt_feedback", None), "block_reason", None
+            )
+        ),
     )
 
 
@@ -174,6 +203,23 @@ async def call_many(calls: list[dict]) -> list[LLMResult]:
         raise SimulationError(
             "MODEL_TIMEOUT" if timeouts else "MODEL_UNAVAILABLE"
         )
+    unreadable = [
+        r
+        for r, kw in zip(results, calls)
+        if kw.get("images")
+        and isinstance(r, genai_errors.ClientError)
+        and r.code == 400
+    ]
+    if unreadable:
+        # 머리는 맞고 몸이 깨진 그림을 Gemini가 400으로 거절한다. 종류와 코드만 남긴다 (#508)
+        logger.warning(
+            "simulation call_many picture rejected: %s %s (failed %d/%d)",
+            type(unreadable[0]).__name__,
+            unreadable[0].code,
+            len(errors),
+            len(calls),
+        )
+        raise SimulationError("PICTURE_UNREADABLE")
     if errors:
         raise errors[0]
     return results

@@ -225,6 +225,11 @@ UPLOAD_DIR=./data/uploads
 GEMINI_QNA_MODEL=gemini-3.1-flash-lite   # QnA
 GEMINI_EVAL_MODEL=gemini-3.1-flash-lite  # 지도안 분석(평가)
 GEMINI_SIM_MODEL=gemini-3.1-flash-lite   # 수업 시뮬레이션
+GEMINI_SIM_IMAGE_MODEL=gemini-4-hydrogen # 제시 그림이 붙은 시뮬레이션 호출만
+GEMINI_SIM_IMAGE_THINKING=low            # 이미지 호출의 thinking (minimal/low/medium/high)
+GEMINI_SIM_IMAGE_TIMEOUT_MS=60000        # 이미지 호출의 시간 제한(ms), 넘으면 "다시 시도"
+SIM_PICTURES_DIR=./data/simulation_pictures  # 제시 그림 저장 폴더 (공개 정적 폴더 밖)
+SIM_PICTURE_MAX_BYTES=1048576            # 제시 그림 1장 최대 크기
 FS_MAIN_STORE_NAME=main-store
 FS_RUBRIC_STORE_NAME=rubric-store
 ```

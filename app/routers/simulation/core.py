@@ -7,12 +7,14 @@ import random
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import get_db
 from app.dependencies import get_current_user
+from app.models.simulation_session import SimulationSession
+from app.models.simulation_utterance import SimulationUtterance
 from app.models.users import User
 from app.schemas.simulation import (
     AdvanceRequest,
@@ -32,6 +34,7 @@ from app.services.simulation import (
     library,
     persona_pool,
     phase_split,
+    pictures,
     session_service,
 )
 from app.services.simulation.errors import SimulationError
@@ -240,6 +243,38 @@ async def regenerate(
         return await session_service.regenerate(db, session, body.persona_id)
     except SimulationError as e:
         raise e.to_http() from e
+
+
+@router.get("/api/simulation/sessions/{sid}/utterances/{uid}/picture")
+async def get_picture(
+    sid: int,
+    uid: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """제시 그림: 세션 주인과 관리자만 (#508)."""
+    try:
+        if current_user.is_admin:
+            session = await db.get(SimulationSession, sid)
+            if session is None:
+                raise SimulationError("SESSION_NOT_FOUND")
+        else:
+            session = await session_service.get_owned_session(
+                db, sid, current_user.id
+            )
+        u = await db.get(SimulationUtterance, uid)
+        pic = pictures.of(u) if u is not None and u.session_id == sid else None
+        target = pictures.path(session, pic["file"]) if pic else None
+        if target is None or not target.is_file():
+            raise SimulationError("PICTURE_NOT_FOUND")
+    except SimulationError as e:
+        raise e.to_http() from e
+    # 학교 공용 PC 브라우저 캐시에 남지 않게 한다
+    return FileResponse(
+        target,
+        media_type=pic["mime"],
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/simulation/sessions/{sid}", response_class=HTMLResponse)

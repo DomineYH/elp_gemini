@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.analysis_reports import AnalysisReport
 from app.models.chat_sessions import ChatSession
 from app.models.simulation_session import SimulationSession
@@ -454,6 +455,7 @@ class AdminDeletionService:
             Path(LESSONPLAN_BASE_DIR),
             Path(STATIC_UPLOADS_DIR),
             Path(SIMULATION_REPORTS_DIR),
+            Path(settings.SIM_PICTURES_DIR),  # 제시 그림 (#508)
         ]:
             user_dir = base / str(user_id)
             if user_dir.is_dir():

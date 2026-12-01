@@ -43,6 +43,14 @@ def _criteria_reconcile_off(monkeypatch):
     monkeypatch.setattr(settings, "CRITERIA_CLOUD_RECONCILE_ENABLED", False)
 
 
+@pytest.fixture(autouse=True)
+def _sim_pictures_dir(tmp_path, monkeypatch):
+    # 제시 그림 저장·계정 삭제 테스트가 체크아웃의 data/simulation_pictures 를 건드리지 않게 한다 (#508)
+    monkeypatch.setattr(
+        settings, "SIM_PICTURES_DIR", str(tmp_path / "simulation_pictures")
+    )
+
+
 # ===== 단위 테스트 공통 픽스처 =====
 
 

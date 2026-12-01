@@ -46,6 +46,7 @@ env/
 # Database
 data/*.db
 data/*.db-*
+data/simulation_pictures/
 
 # Testing
 .pytest_cache/
