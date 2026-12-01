@@ -56,6 +56,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 /* 하단 입력줄에 그림 도구 줄이 더해져 높아진 만큼 바닥 여백을 늘린다 (#509) */
 .sim-room{padding-bottom:16rem}
 @media (min-width:640px){.sim-room{padding-bottom:10rem}}
+/* touch-action:none 이 없으면 터치로 긋다가 화면이 끌린다. 테두리는 좌표 계산에 끼지 않게 box-shadow (#509) */
+.draw-canvas{display:block;margin:0 auto;width:100%;max-width:calc((85vh - 13rem)*4/3);min-width:10rem;height:auto;touch-action:none;cursor:crosshair;background:#fff;border-radius:8px;box-shadow:0 0 0 1px var(--line)}
+.draw-tool[aria-pressed="true"]{background:var(--teacher-soft);border-color:var(--teacher);color:var(--teacher)}
 .print-only{display:none}
 /* 인쇄·PDF 저장 (#279): 탭으로 숨긴 패널도 펼치고, 탐색용 요소는 뺀다 */
 @media print{

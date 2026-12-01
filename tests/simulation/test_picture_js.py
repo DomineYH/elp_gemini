@@ -632,3 +632,200 @@ def test_markup_names_and_notice():
             'alt="붙인 제시 그림"',
         ]:
             assert form.count(text) == 1, (fid, text)
+
+
+# ---------- 그리기 창 (단위 3) ----------
+
+_DRAW = r"""
+const pe = (env, type, x, y, extra = {}) => env.$("drawCanvas").dispatch(type,
+    { clientX: x, clientY: y, pointerId: 1, pointerType: "mouse", button: 0, ...extra });
+const line = (env, extra = {}) => { pe(env, "pointerdown", 50, 60, extra); pe(env, "pointermove", 90, 100, extra); pe(env, "pointerup", 90, 100, extra); };
+const shown = (env, id) => !env.$(id).classList.contains("hidden");
+"""
+
+
+@_node
+def test_draw_touch_stroke_uses_bitmap_coordinates():
+    out = _run(
+        _DRAW
+        + r"""
+    const env = await boot();
+    env.$("tDraw").dispatch("click");
+    env.ctx = [];
+    const t = { pointerType: "touch", pointerId: 7 };
+    out.prevented = pe(env, "pointerdown", 110, 120, t);
+    pe(env, "pointermove", 210, 170, t);
+    pe(env, "pointerdown", 300, 300, { pointerType: "touch", pointerId: 8 });
+    pe(env, "pointermove", 300, 300, { pointerType: "touch", pointerId: 8 });
+    out.captures = env.captures;
+    out.path = env.ctx.filter(x => x[0] === "drawCanvas" && ["moveTo", "lineTo"].includes(x[1])).map(x => x.slice(1));
+    """
+    )
+    assert out["prevented"] is True and out["captures"] == [7]
+    assert out["path"] == [
+        ["moveTo", 200, 200],
+        ["lineTo", 200.01, 200],
+        ["moveTo", 200, 200],
+        ["lineTo", 400, 300],
+    ]
+
+
+@_node
+def test_draw_undo_and_clear():
+    out = _run(
+        _DRAW
+        + r"""
+    const env = await boot();
+    env.$("tDraw").dispatch("click");
+    line(env);
+    env.$("drawUndo").dispatch("click");
+    env.$("drawOk").dispatch("click");
+    out.undone = [env.$("drawNote").textContent, shown(env, "drawModal"), pic(env, "t").shown];
+    line(env);
+    env.$("drawClear").dispatch("click");
+    env.$("drawOk").dispatch("click");
+    out.cleared = [env.$("drawNote").textContent, shown(env, "drawModal")];
+    env.$("drawUndo").dispatch("click");
+    env.$("drawOk").dispatch("click");
+    out.restored = [shown(env, "drawModal"), pic(env, "t").shown];
+    """
+    )
+    assert out["undone"] == ["그린 내용이 없습니다.", True, False]
+    assert out["cleared"] == ["그린 내용이 없습니다.", True]
+    assert out["restored"] == [False, True]
+
+
+@_node
+def test_draw_attach_closes_and_returns_focus():
+    out = _run(
+        _DRAW
+        + r"""
+    const env = await boot();
+    env.$("tDraw").dispatch("click");
+    out.opened = [shown(env, "drawModal"), env.document.activeElement.id];
+    env.$("drawRed").dispatch("click");
+    env.ctx = [];
+    line(env);
+    out.color = env.ctx.filter(x => x[1] === "strokeStyle=").map(x => x[2])[0];
+    out.pressed = ["drawBlack", "drawRed"].map(id => env.$(id).getAttribute("aria-pressed"));
+    env.$("drawOk").dispatch("click");
+    out.closed = [shown(env, "drawModal"), env.document.activeElement.id, pic(env, "t").src.slice(0, 22), pic(env, "dm").shown];
+    await submit(env, "t", "글", turn(null));
+    out.picture = bodies(env)[0].picture;
+    """
+    )
+    assert out["opened"] == [True, "drawBlack"]
+    assert out["color"] == "#dc2626" and out["pressed"] == ["false", "true"]
+    assert out["closed"] == [False, "tDraw", "data:image/png;base64,", False]
+    assert out["picture"] == A100
+
+
+@_node
+def test_draw_over_limit_reencodes_then_gives_up():
+    out = _run(
+        _DRAW
+        + r"""
+    let env = await boot();
+    env.b64 = (t, q) => (t === "image/png" ? 1398101 : 100);
+    env.$("tDraw").dispatch("click"); line(env);
+    env.$("drawOk").dispatch("click");
+    out.retry = [env.ctx.filter(x => x[1] === "toDataURL").map(x => x.slice(2)), pic(env, "t").src.slice(0, 23)];
+    env = await boot();
+    env.b64 = () => 1398101;
+    env.$("tDraw").dispatch("click"); line(env);
+    env.$("drawOk").dispatch("click");
+    out.fail = [env.$("drawNote").textContent, shown(env, "drawModal"), pic(env, "t").shown];
+    """
+    )
+    assert out["retry"] == [
+        [["image/png", 0.85], ["image/jpeg", 0.6]],
+        "data:image/jpeg;base64,",
+    ]
+    assert out["fail"] == [
+        "그림을 1MB 아래로 줄이지 못했습니다. 조금 지우고 다시 해 주세요.",
+        True,
+        False,
+    ]
+
+
+@_node
+def test_escape_closes_only_draw_dialog():
+    out = _run(
+        _DRAW
+        + r"""
+    const env = await boot();
+    openSeat(env, 0);
+    env.$("dmDraw").dispatch("click");
+    line(env);
+    env.confirmAnswer = false;
+    env.key("Escape");
+    out.refused = [env.confirms.length, shown(env, "drawModal"), shown(env, "dmModal")];
+    env.confirmAnswer = true;
+    env.key("Escape");
+    out.accepted = [env.confirms, shown(env, "drawModal"), shown(env, "dmModal"), env.document.activeElement.id, pic(env, "dm").shown];
+    env.$("dmDraw").dispatch("click");
+    env.key("Escape");
+    out.blank = [env.confirms.length, shown(env, "drawModal"), shown(env, "dmModal")];
+    env.key("Escape");
+    out.dm = shown(env, "dmModal");
+    """
+    )
+    assert out["refused"] == [1, True, True]
+    assert out["accepted"] == [
+        ["그린 그림을 버릴까요?"] * 2,
+        False,
+        True,
+        "dmDraw",
+        False,
+    ]
+    assert out["blank"] == [2, False, True]
+    assert out["dm"] is False
+
+
+@_node
+def test_draw_dialog_tab_wraps():
+    out = _run(
+        _DRAW
+        + r"""
+    const env = await boot();
+    env.$("tDraw").dispatch("click");
+    const tab = shiftKey => env.$("drawModal").dispatch("keydown", { key: "Tab", shiftKey });
+    env.$("drawOk").focus();
+    out.fwd = [tab(false), env.document.activeElement.id];
+    out.back = [tab(true), env.document.activeElement.id];
+    env.$("drawUndo").focus();
+    out.middle = [tab(false), env.document.activeElement.id];
+    """
+    )
+    assert out == {
+        "fwd": [True, "drawClose"],
+        "back": [True, "drawOk"],
+        "middle": [False, "drawUndo"],
+    }
+
+
+def test_draw_dialog_markup():
+    html = TEMPLATE.read_text(encoding="utf-8")
+    m = re.search(r'<div id="drawModal".*?\n</div>\n', html, re.S)
+    assert m and "{% endblock %}" in html[m.end() :][:20]
+    dialog = m.group(0)
+    for text in [
+        'role="dialog" aria-modal="true" aria-labelledby="drawTitle"',
+        'id="drawTitle" class="font-semibold text-sm">그림 그리기<',
+        'id="drawClose" class="text-gray-500 hover:text-gray-800 p-1" aria-label="닫기"',
+        'role="group" aria-label="그리기 도구"',
+        'id="drawCanvas" class="draw-canvas" width="768" height="576" aria-label=',
+        ">검정 펜</button>",
+        ">빨강 펜</button>",
+        ">파랑 펜</button>",
+        ">지우개</button>",
+        ">되돌리기</button>",
+        ">전체 지우기</button>",
+        ">취소</button>",
+        ">그림 붙이기</button>",
+        "'파일 올리기'로 그림 파일을 붙일 수 있습니다",
+    ]:
+        assert dialog.count(text) == 1, text
+    css = STYLE.read_text(encoding="utf-8")
+    rule = re.search(r"\.draw-canvas\{([^}]*)\}", css)
+    assert rule and "touch-action:none" in rule.group(1)
