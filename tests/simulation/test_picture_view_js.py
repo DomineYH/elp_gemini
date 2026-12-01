@@ -178,11 +178,16 @@ def test_feedback_shows_picture_next_to_quoted_teacher_utterance():
                 "pictureEl(url)",
                 "quotedPicture(utterances, s)",
                 "render(envelope, phases, utterances)",
+                "load()",
             )
         )
-        + f"render({json.dumps(ENVELOPE)}, {json.dumps(STATE['phases'])},"
-        + f" {json.dumps(UTTS)});\n"
-        + "out([$('f1').children.map(imgs), $('f4').children.map(imgs)]);"
+        # 실제 load() 경로: 상태 응답의 발화 목록이 render 로 넘어가야 한다 (#510)
+        + "const API = '/api/simulation/sessions/7';\n"
+        + "function renderReportMeta() {}\n"
+        + f"const state = {json.dumps({**STATE, 'session': {**STATE['session'], 'is_latest_upload': True}})};\n"
+        + f"const api = async method => method === 'POST' ? {json.dumps(ENVELOPE)} : state;\n"
+        + "load().then(() =>"
+        + " out([$('f1').children.map(imgs), $('f4').children.map(imgs)]));"
     )
     assert _node(script) == [QUOTES, QUOTES[:2]]
 
