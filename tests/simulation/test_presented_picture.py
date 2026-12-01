@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from google.genai import errors as genai_errors
 from google.genai import types
 from sqlalchemy import select
 
@@ -588,6 +589,9 @@ def test_route_wrong_session_or_no_picture_404(ready, sim_db):
             await db.commit()
 
     run(_tamper())
+    # 규칙 검사가 빠지면 실제로 읽히도록 탈출 경로에 미끼 파일을 둔다 (#508)
+    decoy = Path(settings.SIM_PICTURES_DIR) / "x.png"
+    decoy.write_bytes(png())
     r = ready.get(url)
     assert r.status_code == 404 and _code(r) == "PICTURE_NOT_FOUND"
 
@@ -717,3 +721,96 @@ def test_plain_say_is_unchanged(ready, fake_gemini, monkeypatch):
     assert all(u["picture_url"] is None for u in body["utterances"])
     assert body["picture_notice"] is None
     assert all("(제시 그림" not in kw["user"] for kw in seen)
+
+
+# ===== 읽을 수 없는 그림 (Gemini 400) =====
+
+_RAW = "RAW-SDK-MESSAGE-508"
+
+
+def _bad_request():
+    return genai_errors.ClientError(
+        400, {"error": {"code": 400, "message": _RAW}}
+    )
+
+
+def _reject_images(monkeypatch, fake):
+    """그림이 붙은 호출만 400으로 거절한다."""
+
+    def call(kind, **kw):
+        if kw.get("images"):
+            raise _bad_request()
+        return fake(kind, **kw)
+
+    monkeypatch.setattr(gemini, "call_structured", call)
+
+
+UNREADABLE = "제시 그림을 읽을 수 없습니다. 다른 그림으로 다시 보내 주세요."
+
+
+def test_unreadable_picture_is_422_and_saves_nothing(
+    ready, fake_gemini, sim_db, monkeypatch, caplog
+):
+    sid, _ = _create(ready)
+    before = len(_rows(sim_db, sid))
+    _reject_images(monkeypatch, fake_gemini)
+
+    r = _say(ready, sid, picture=png())
+    assert r.status_code == 422
+    assert _code(r) == "PICTURE_UNREADABLE"
+    assert r.json()["detail"]["message"] == UNREADABLE
+    assert len(_rows(sim_db, sid)) == before
+    assert _files() == []
+    assert "ClientError" in caplog.text and "400" in caplog.text
+    assert _RAW not in caplog.text
+
+
+def test_regenerate_unreadable_picture_is_422(
+    ready, fake_gemini, sim_db, monkeypatch
+):
+    sid, personas = _create(ready)
+    failing = personas[2]
+    fake_gemini.parse_fail.add(_key(failing))
+    assert _say(ready, sid, picture=png()).status_code == 200
+    fake_gemini.parse_fail.clear()
+    rows = [(u.seq, u.content, u.structured) for u in _rows(sim_db, sid)]
+    _reject_images(monkeypatch, fake_gemini)
+
+    r = ready.post(_api(sid, "/regenerate"), json={"persona_id": failing["id"]})
+    assert r.status_code == 422
+    assert _code(r) == "PICTURE_UNREADABLE"
+    assert [
+        (u.seq, u.content, u.structured) for u in _rows(sim_db, sid)
+    ] == rows
+
+
+def test_plain_call_400_is_unchanged(monkeypatch):
+    def call(kind, **kw):
+        raise _bad_request()
+
+    monkeypatch.setattr(gemini, "call_structured", call)
+    plain = {"kind": "student", "system": "s", "user": "u", "schema": None}
+    with pytest.raises(genai_errors.ClientError):
+        run(gemini.call_many([plain]))
+    with pytest.raises(SimulationError) as e:
+        run(
+            gemini.call_many(
+                [plain | {"images": [("[제시 그림 1]", b"x", "image/png")]}]
+            )
+        )
+    assert e.value.code == "PICTURE_UNREADABLE"
+
+
+def test_feedback_400_with_pictures_retries_without(
+    ready, fake_gemini, monkeypatch
+):
+    sid, _ = _create(ready)
+    assert _say(ready, sid, picture=png()).status_code == 200
+    _finish(ready, sid)
+    _reject_images(monkeypatch, fake_gemini)
+
+    start = len(fake_gemini.images)
+    r = ready.post(_api(sid, "/feedback"))
+    assert r.status_code == 200
+    assert fake_gemini.images[start:] == [("feedback", None, ())]
+    assert r.json()["model_name"] == "fake-model"

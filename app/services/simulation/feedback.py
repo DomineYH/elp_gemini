@@ -266,9 +266,15 @@ async def call_model(db: AsyncSession, session: SimulationSession, system: str):
             )
     if images:
         call["images"] = images
-    [result] = await gemini.call_many([call])
-    if result.parsed is None and result.blocked and images:
-        # 그림 때문에 막힌 피드백은 그림 없이 한 번 더 부른다. 아니면 이 세션은 계속 502다 (#508)
+    try:
+        [result] = await gemini.call_many([call])
+        retry = result.parsed is None and result.blocked and images
+    except SimulationError as e:
+        if e.code != "PICTURE_UNREADABLE":
+            raise
+        retry = True
+    if retry:
+        # 그림 때문에 막히거나 읽히지 않은 피드백은 그림 없이 한 번 더 부른다. 아니면 이 세션은 계속 실패다 (#508)
         call.pop("images")
         [result] = await gemini.call_many([call])
     if result.parsed is None:

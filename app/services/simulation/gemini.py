@@ -13,6 +13,7 @@ from typing import Literal
 
 import httpx
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel, ValidationError
 
@@ -202,6 +203,23 @@ async def call_many(calls: list[dict]) -> list[LLMResult]:
         raise SimulationError(
             "MODEL_TIMEOUT" if timeouts else "MODEL_UNAVAILABLE"
         )
+    unreadable = [
+        r
+        for r, kw in zip(results, calls)
+        if kw.get("images")
+        and isinstance(r, genai_errors.ClientError)
+        and r.code == 400
+    ]
+    if unreadable:
+        # 머리는 맞고 몸이 깨진 그림을 Gemini가 400으로 거절한다. 종류와 코드만 남긴다 (#508)
+        logger.warning(
+            "simulation call_many picture rejected: %s %s (failed %d/%d)",
+            type(unreadable[0]).__name__,
+            unreadable[0].code,
+            len(errors),
+            len(calls),
+        )
+        raise SimulationError("PICTURE_UNREADABLE")
     if errors:
         raise errors[0]
     return results
