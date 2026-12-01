@@ -702,11 +702,19 @@
     const pics = { t: null, dm: null };
     // 입력줄마다 처리 중인 파일 표식. 마지막에 고른 파일만 붙이고, 처리 중에는 보내지 않는다 (#509)
     const picJob = { t: null, dm: null };
+    const PIC_WAIT = "그림을 준비하고 있어요. 잠시 뒤 다시 보내 주세요.";
+    // 처리 중에도 "그림 떼기"는 보이고, 썸네일은 그림이 있을 때만 보인다 (#509)
     function setPic(key, url) {
         pics[key] = url;
-        $(key + "Pic").classList.toggle("hidden", !url);
+        $(key + "Pic").classList.toggle("hidden", !url && !picJob[key]);
+        $(key + "PicImg").classList.toggle("hidden", !url);
         if (url) $(key + "PicImg").src = url;
         else $(key + "PicImg").removeAttribute("src");
+    }
+    // 처리 중인 파일을 버린다. 그 파일 때문에 띄운 준비 안내도 지운다 (#509)
+    function cancelPicJob(key) {
+        if (picJob[key] && statusText === PIC_WAIT) showStatus("");
+        picJob[key] = null;
     }
     const PIC_SIDE = 768;
     // 서버 한도 1MiB의 base64 길이(1,398,104자)보다 4자 작게 잡는다 (#509)
@@ -723,6 +731,7 @@
     async function attachFile(key, file) {
         if (!file) return;
         const job = picJob[key] = {};
+        setPic(key, pics[key]);
         let url = null;
         try {
             if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error("type");
@@ -749,7 +758,10 @@
             if (picJob[key] === job) showStatus("이 파일은 그림으로 열 수 없습니다. PNG·JPEG·WebP 파일을 올려 주세요.");
         } finally {
             if (url) URL.revokeObjectURL(url);
-            if (picJob[key] === job) picJob[key] = null;
+            if (picJob[key] === job) {
+                picJob[key] = null;
+                setPic(key, pics[key]);
+            }
         }
     }
     ["t", "dm"].forEach(key => {
@@ -760,7 +772,7 @@
             e.target.value = "";
             attachFile(key, file);
         });
-        $(key + "PicDel").addEventListener("click", () => { picJob[key] = null; setPic(key, null); $(key + "Up").focus(); });
+        $(key + "PicDel").addEventListener("click", () => { cancelPicJob(key); setPic(key, null); $(key + "Up").focus(); });
         $(key + "Draw").addEventListener("click", () => openDraw(key));
     });
 
@@ -857,7 +869,7 @@
             $("drawNote").textContent = "그림을 1MB 아래로 줄이지 못했습니다. 조금 지우고 다시 해 주세요.";
             return;
         }
-        picJob[drawFor] = null;
+        cancelPicJob(drawFor);
         setPic(drawFor, pic);
         closeDraw();
     });
@@ -882,7 +894,7 @@
                 return;
             }
             if (picJob[key]) {
-                showStatus("그림을 준비하고 있어요. 잠시 뒤 다시 보내 주세요.");
+                showStatus(PIC_WAIT);
                 return;
             }
             input.value = "";

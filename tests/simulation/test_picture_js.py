@@ -625,7 +625,7 @@ def test_submit_waits_for_picture_being_prepared():
     await upload(env);
     await submit(env, "t", "글");
     env.$("tInput").dispatch("keydown", { key: "Enter" });
-    out.blocked = [bodies(env).length, env.$("simStatus").textContent, env.$("tInput").value, pic(env, "t").shown];
+    out.blocked = [bodies(env).length, env.$("simStatus").textContent, env.$("tInput").value, pic(env, "t")];
     env.held.shift()(); await flush();
     out.ready = [pic(env, "t").src, env.$("simStatus").textContent];
     await submit(env, "t", "글", turn(null));
@@ -633,7 +633,7 @@ def test_submit_waits_for_picture_being_prepared():
     out.pictures = bodies(env).map(b => b.picture);
     """
     )
-    assert out["blocked"] == [0, PREPARING, "글", False]
+    assert out["blocked"] == [0, PREPARING, "글", {"shown": True, "src": ""}]
     assert out["ready"] == [JPEG, ""]
     assert out["pictures"] == [A100, None]
 
@@ -674,6 +674,75 @@ def test_remove_during_prepare_cancels_it():
     )
     assert out["pic"] == {"shown": False, "src": ""}
     assert out["keys"] == [False]
+
+
+@_node
+@pytest.mark.parametrize("key", ["t", "dm"])
+def test_remove_reachable_while_first_file_prepares(key):
+    out = _run(
+        r"""
+    const env = await boot();
+    const key = "__KEY__";
+    if (key === "dm") openSeat(env, 0);
+    env.held = [];
+    await upload(env, key);
+    const thumb = () => !env.$(key + "PicImg").classList.contains("hidden");
+    // 1:1 창이 열려 있으면 안내는 창 안 줄에 뜬다
+    const status = () => env.$("simStatus").textContent + env.$("dmTurnNote").textContent;
+    out.during = [pic(env, key), thumb()];
+    await submit(env, key, "글");
+    out.notice = status();
+    env.$(key + "PicDel").dispatch("click");
+    out.cancelled = [pic(env, key).shown, status()];
+    env.held.shift()(); await flush();
+    out.after = [pic(env, key), thumb(), status(), bodies(env).length];
+    """.replace(
+            "__KEY__", key
+        )
+    )
+    assert out["during"] == [{"shown": True, "src": ""}, False]
+    assert out["notice"] == PREPARING
+    assert out["cancelled"] == [False, ""]
+    assert out["after"] == [{"shown": False, "src": ""}, False, "", 0]
+
+
+@_node
+def test_failed_first_file_hides_remove_again():
+    out = _run(
+        r"""
+    const env = await boot();
+    env.held = [];
+    env.image.ok = false;
+    await upload(env);
+    out.during = pic(env, "t").shown;
+    env.held.shift()(); await flush();
+    out.after = pic(env, "t").shown;
+    """
+    )
+    assert out == {"during": True, "after": False}
+
+
+@_node
+def test_draw_attach_clears_preparing_notice():
+    out = _run(
+        _DRAW
+        + r"""
+    const env = await boot();
+    env.held = [];
+    await upload(env);
+    await submit(env, "t", "글");
+    out.notice = env.$("simStatus").textContent;
+    env.$("tDraw").dispatch("click");
+    line(env);
+    env.$("drawOk").dispatch("click");
+    out.status = env.$("simStatus").textContent;
+    env.held.shift()(); await flush();
+    out.after = [pic(env, "t").src.slice(0, 22), env.$("simStatus").textContent];
+    """
+    )
+    assert out["notice"] == PREPARING
+    assert out["status"] == ""
+    assert out["after"] == ["data:image/png;base64,", ""]
 
 
 @_node
