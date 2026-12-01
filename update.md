@@ -23,10 +23,9 @@
    | `.env.example` | 새 항목이나 설명이 운영 `.env`에 필요한지 본다 |
    | `app/migrations`, `app/models` | 서버를 시작할 때 DB 구조가 바뀐다. 아래 3의 백업을 반드시 하고, 버전별 메모를 본다 |
    | `pyproject.toml`, `uv.lock` | pull 뒤에 의존성을 다시 설치한다(`pip install -e .`) |
-3. 제시 그림 폴더를 봅니다. `.env`의 `SIM_PICTURES_DIR`을 읽고, 없으면 기본 `data/simulation_pictures`를 씁니다(첫 줄). 3·5에서도 같은 첫 줄로 폴더를 정합니다. `.env`가 아니라 환경 변수로 넣었으면 `PICS=<그 경로>`로 바로 정합니다.
+3. 제시 그림 폴더를 봅니다. 3·5에서도 같은 첫 줄로 폴더를 정합니다. `SIM_PICTURES_DIR`를 `.env`나 서비스 환경에서 바꿨으면 실제로 쓰는 그 경로를 넣습니다.
    ```bash
-   PICS=$(grep '^SIM_PICTURES_DIR=' .env | tail -n 1 | cut -d= -f2- | tr -d "\"'"); PICS=${PICS:-data/simulation_pictures}; PICS=${PICS%/}
-   echo "$PICS"
+   PICS=data/simulation_pictures
    if [ -d "$PICS" ]; then du -sh "$PICS"; fi   # 아무것도 안 나오면 아직 그림이 없는 것
    df -h data   # 3의 백업 사본을 두는 data 가 있는 곳에, 폴더를 통째로 복사할 여유가 있는지
    ```
@@ -61,15 +60,21 @@ EOF
 
 마지막 줄에 `ok`가 나와야 합니다. `DATABASE_URL`이 `data/app.db`가 아니면 `src`를 그 경로로 바꿉니다. 버전별 메모에 전용 확인 스크립트가 있으면 이 단계에서 그것을 씁니다.
 
-제시 그림 폴더도 같은 셸에서 이어서 복사합니다. DB에는 그림 파일 이름만 있고 그림은 이 폴더에만 있습니다. 사본은 설정한 폴더가 어디든 DB 사본과 같은 `data/`에 둡니다.
+제시 그림 폴더도 같은 셸에서 이어서 복사합니다. DB에는 그림 파일 이름만 있고 그림은 이 폴더에만 있습니다. 사본은 설정한 폴더가 어디든 DB 사본과 같은 `data/`에 둡니다. `SIM_PICTURES_DIR`를 `.env`나 서비스 환경에서 바꿨으면 실제로 쓰는 그 경로를 넣습니다.
 
 ```bash
-PICS=$(grep '^SIM_PICTURES_DIR=' .env | tail -n 1 | cut -d= -f2- | tr -d "\"'"); PICS=${PICS:-data/simulation_pictures}; PICS=${PICS%/}
-if [ -d "$PICS" ]; then cp -a "$PICS" "data/simulation_pictures.bak-$TS"; fi
+PICS=data/simulation_pictures
+DEST="data/simulation_pictures.bak-$TS"
+if [ -z "$TS" ]; then echo "TS가 비어 있습니다. 먼저 TS를 정하세요"
+elif [ -e "$DEST" ]; then echo "$DEST 가 이미 있습니다. 새 TS로 3을 처음부터 다시 하세요"
+elif [ -d "$PICS" ]; then cp -a "$PICS" "$DEST" && echo "그림 사본: $DEST"
+else echo "그림 폴더가 없어 복사하지 않습니다"; fi
 ls -d data/*.bak-"$TS"   # DB 사본과 (그림이 있으면) 그림 사본이 같은 시각으로 보여야 한다
 ```
 
-폴더가 없으면 아무것도 복사하지 않습니다. 버전별 메모의 `scripts/prod_check.py backup` 은 DB만 백업하므로 그것을 쓸 때도 바로 뒤에 `export TS=$(date +%Y%m%d-%H%M%S)`와 이 복사를 따로 합니다(두 사본의 시각이 몇 초 다르다). 백업 사본은 `git status` 에 추적 안 하는 파일로 보이지만 pull 과는 무관합니다.
+`그림 사본:`이나 `그림 폴더가 없어` 줄이 나와야 합니다. 사본은 항상 새 이름으로만 만듭니다. 복사가 중간에 실패했으면 그 사본은 두고 새 `TS`로 3을 다시 합니다.
+
+버전별 메모의 `scripts/prod_check.py backup`으로 DB를 백업했으면, 위 `export TS=…`와 Python 블록 대신 스크립트가 `[백업] data/app.db.bak-<시각>`으로 출력한 그 시각을 `export TS=<시각>`으로 정하고 그림 복사만 합니다. 그래야 5에서 두 사본을 같은 `TS`로 함께 되돌립니다. 백업 사본은 `git status` 에 추적 안 하는 파일로 보이지만 pull 과는 무관합니다.
 
 ## 4. 시작과 확인
 
@@ -85,14 +90,21 @@ ls -d data/*.bak-"$TS"   # DB 사본과 (그림이 있으면) 그림 사본이 �
 4. DB가 실제로 망가졌을 때만, **서버를 멈춘 채로** 3에서 같은 시각에 만든 DB 사본과 제시 그림 사본을 함께 되돌립니다. 백업 뒤에 생긴 데이터는 잃습니다. 지금 파일과 폴더는 지우지 않고 이름을 바꿔 둡니다.
    ```bash
    TS=<3의 사본 시각>   # ls data/*.bak-* 로 고른다
-   PICS=$(grep '^SIM_PICTURES_DIR=' .env | tail -n 1 | cut -d= -f2- | tr -d "\"'"); PICS=${PICS:-data/simulation_pictures}; PICS=${PICS%/}
-   NOW=$(date +%Y%m%d-%H%M%S)
-   for f in data/app.db-wal data/app.db-shm; do if [ -e "$f" ]; then mv "$f" "$f.broken-$NOW"; fi; done
-   mv data/app.db "data/app.db.broken-$NOW" && cp -a "data/app.db.bak-$TS" data/app.db
-   if [ -d "$PICS" ]; then mv "$PICS" "$PICS.broken-$NOW"; fi
-   if [ -d "data/simulation_pictures.bak-$TS" ]; then cp -a "data/simulation_pictures.bak-$TS" "$PICS"; fi
+   PICS=data/simulation_pictures   # 3과 같은 경로
+   (
+     set -e   # 한 줄이라도 실패하면 거기서 멈춘다
+     NOW=$(date +%Y%m%d-%H%M%S)
+     if [ ! -f "data/app.db.bak-$TS" ]; then echo "DB 사본 data/app.db.bak-$TS 가 없습니다. 멈춥니다"; exit 1; fi
+     for f in data/app.db data/app.db-wal data/app.db-shm; do
+       if [ -e "$f" ]; then mv "$f" "$f.broken-$NOW"; fi
+     done
+     cp -a "data/app.db.bak-$TS" data/app.db
+     if [ -d "$PICS" ]; then mv "$PICS" "$PICS.broken-$NOW"; fi
+     if [ -d "data/simulation_pictures.bak-$TS" ]; then cp -a "data/simulation_pictures.bak-$TS" "$PICS"; fi
+     echo "복구 끝: DB와 그림을 $TS 사본으로 되돌렸습니다"
+   )
    ```
-   `DATABASE_URL`이 `data/app.db`가 아니면 DB 경로를 그것으로 바꿉니다. 그림 사본이 없으면(백업 때 그림이 없었으면) 그림 폴더 없이 시작합니다. 그림 파일이 없는 발화는 화면에 "(제시 그림을 불러오지 못했습니다)"로 보이고, 그 장면의 학생 반응은 그림 없이 만들어집니다.
+   마지막에 `복구 끝:` 줄이 나와야 합니다. 안 나오면 서버를 시작하지 말고 출력된 오류를 보고 고친 뒤 다시 합니다. 이미 옮긴 파일은 `.broken-<시각>` 이름으로 남아 있습니다. `DATABASE_URL`이 `data/app.db`가 아니면 DB 경로를 그것으로 바꿉니다. 그림 사본이 없으면(백업 때 그림이 없었으면) 그림 폴더 없이 시작합니다. 그림 파일이 없는 발화는 화면에 "(제시 그림을 불러오지 못했습니다)"로 보이고, 그 장면의 학생 반응은 그림 없이 만들어집니다.
 5. 서버를 시작합니다.
 6. 이렇게 되돌린 뒤에 다시 올릴 때는 `git checkout main`을 먼저 한 다음 pull 합니다.
 
