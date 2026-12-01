@@ -130,7 +130,24 @@
         }
     }
 
-    function render(envelope, phases) {
+    // 제시 그림 (#510): 주소는 서버가 준 picture_url 만 쓴다. 파일이 없으면(404) 글로 바꾼다
+    function pictureEl(url) {
+        const img = el("img", "block mt-2 rounded border");
+        img.alt = "제시 그림";
+        img.style.maxWidth = "100%";
+        img.style.maxHeight = "16rem";
+        img.addEventListener("error", () => img.replaceWith(el("span", "block text-sm text-gray-500", "(제시 그림을 불러오지 못했습니다)")));
+        img.src = url;
+        return img;
+    }
+
+    // 피드백 항목이 인용한 교사 발화(teacher_seq)의 그림 주소. 번호가 없거나 그림 없는 발화면 null (#510)
+    function quotedPicture(utterances, s) {
+        const u = utterances.find(x => x.speaker_type === "teacher" && x.seq === s.teacher_seq);
+        return (u && u.picture_url) || null;
+    }
+
+    function render(envelope, phases, utterances) {
         const fb = envelope.feedback;
         const meta = $("fbMeta");
         meta.textContent = envelope.model_name + " · 응답 " + (envelope.latency_ms / 1000).toFixed(1) + "s · 적용 지침 " +
@@ -157,6 +174,8 @@
             const phase = (phases[s.phase_idx] || {}).name || "장면 " + (s.phase_idx + 1);
             const actual = el("div", "rounded-lg bg-gray-50 p-3");
             actual.append(el("p", "eyebrow", phase + " · 실제 발화"), el("p", "mt-1", s.actual));
+            const pic = quotedPicture(utterances, s);
+            if (pic) actual.append(pictureEl(pic));
             const suggested = el("div", "rounded-lg p-3");
             suggested.style.background = "var(--teacher-soft)";
             suggested.append(el("p", "eyebrow", "추천 발화"), el("p", "mt-1", s.suggested), el("p", "note mt-2", "의도: " + s.intent));
@@ -180,6 +199,8 @@
             const phase = (phases[s.phase_idx] || {}).name || "장면 " + (s.phase_idx + 1);
             const actual = el("div", "rounded-lg bg-gray-50 p-3");
             actual.append(el("p", "eyebrow", phase + " · " + s.persona + " · 1:1 발화"), el("p", "mt-1", s.actual));
+            const pic = quotedPicture(utterances, s);
+            if (pic) actual.append(pictureEl(pic));
             const worked = el("div", "rounded-lg p-3");
             worked.style.background = "var(--teacher-soft)";
             worked.append(el("p", "eyebrow", "학생 반응 변화"), el("p", "mt-1", s.what_worked), el("p", "note mt-2", "지도안 반영: " + s.plan_suggestion));
@@ -200,7 +221,7 @@
         try {
             // 이미 있으면 캐시를 돌려주고 생성하지 않는다
             const [envelope, state] = await Promise.all([api("POST", API + "/feedback"), api("GET", API)]);
-            render(envelope, state.phases);
+            render(envelope, state.phases, state.utterances);
             renderReportMeta(state);
             // 설정 화면은 최신 지도안만 쓰므로 지도안이 바뀌었으면 막는다
             if (!state.session.is_latest_upload) {
