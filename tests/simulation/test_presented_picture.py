@@ -1,5 +1,6 @@
 """제시 그림: 발화·재생성·피드백 첨부, 모델 분기, 그림 주소 (#508)."""
 
+import asyncio
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,9 @@ from sqlalchemy import select
 from app.config import settings
 from app.dependencies import get_current_user
 from app.main import app
+from app.models.simulation_session import SimulationSession
 from app.models.simulation_utterance import SimulationUtterance
+from app.schemas.simulation import SayRequest
 from app.services.simulation import feedback, gemini, session_service
 from app.services.simulation.errors import SimulationError
 from app.services.simulation.llm_schemas import StudentReaction
@@ -696,6 +699,36 @@ def test_conflict_or_model_error_leaves_no_file(
     assert len(_rows(sim_db, sid)) == before
 
 
+def test_cancel_after_file_written_leaves_no_file(
+    ready, fake_gemini, sim_db, monkeypatch
+):
+    """파일을 쓴 뒤 커밋 전에 요청이 취소되면 행도 파일도 남지 않는다 (#508)."""
+    sid, _ = _create(ready)
+    before = len(_rows(sim_db, sid))
+
+    async def _go():
+        reached = asyncio.Event()
+
+        async def hang(db):
+            reached.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(session_service, "_commit_or_conflict", hang)
+        async with sim_db() as db:
+            session = await db.get(SimulationSession, sid)
+            body = SayRequest(content="이 그림을 보세요.", picture=b64(png()))
+            task = asyncio.create_task(session_service.say(db, session, body))
+            await reached.wait()
+            assert len(_files()) == 1
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    run(_go())
+    assert _files() == []
+    assert len(_rows(sim_db, sid)) == before
+
+
 def test_missing_file_is_skipped_not_fatal(ready, fake_gemini):
     sid, personas = _create(ready)
     assert _say(ready, sid, picture=png()).status_code == 200
@@ -799,6 +832,27 @@ def test_plain_call_400_is_unchanged(monkeypatch):
             )
         )
     assert e.value.code == "PICTURE_UNREADABLE"
+
+
+def test_non_400_with_pictures_is_unchanged(monkeypatch):
+    """400이 아닌 거절(403 등)은 그림이 붙어도 그대로 올라간다 (#508)."""
+
+    def call(kind, **kw):
+        raise genai_errors.ClientError(
+            403, {"error": {"code": 403, "message": _RAW}}
+        )
+
+    monkeypatch.setattr(gemini, "call_structured", call)
+    pictured = {
+        "kind": "student",
+        "system": "s",
+        "user": "u",
+        "schema": None,
+        "images": [("[제시 그림 1]", b"x", "image/png")],
+    }
+    with pytest.raises(genai_errors.ClientError) as e:
+        run(gemini.call_many([pictured]))
+    assert e.value.code == 403
 
 
 def test_feedback_400_with_pictures_retries_without(
