@@ -1012,9 +1012,7 @@ async def say(
         raise SimulationError("PICTURE_BLOCKED")
     await _lock_running(db, session, idx)
 
-    saved = (
-        await asyncio.to_thread(pictures.save, session, pic) if pic else None
-    )
+    saved = pictures.save(session, pic) if pic else None
     try:
         seq = await next_seq(db, sid)
         teacher.seq = seq
