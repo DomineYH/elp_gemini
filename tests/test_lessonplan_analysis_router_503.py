@@ -113,6 +113,7 @@ UPLOAD = SimpleNamespace(
     fs_store_id="fileSearchStores/u",
     filename="a.pdf",
     original_filename="lessonplan_ko.pdf",
+    user_id=1,
 )
 DELAYED = "AI 서비스 응답이 지연되고 있습니다. 잠시 후 다시 시도해주세요."
 

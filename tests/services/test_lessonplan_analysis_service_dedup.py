@@ -11,6 +11,7 @@ import pytest
 import pytest_asyncio
 from google.genai import errors as genai_errors
 from google.genai import types
+from pypdf.errors import PdfReadError
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -23,7 +24,9 @@ from app.services.lessonplan_analysis_service import (
     LessonPlanAnalysisService,
 )
 from app.services.report_storage_service import ReportStorageService
+from app.services.simulation import lessonplan_source
 from app.utils.gemini_retry import GeminiQuotaExhausted, GeminiServerOverloaded
+from tests.pdf_samples import text_pdf
 
 # #439: 저장 전 검사를 통과하는 1~5절 제목 본문
 VALID_SECTIONS = "".join(f"## {n}. 절\n\n본문\n\n" for n in range(1, 6))
@@ -1667,3 +1670,137 @@ async def test_report_row_save_failure_logs_kind_only(session, caplog):
         "보고서 저장/DB 기록 실패 (분석 결과는 정상): OperationalError"
     ]
     assert mark not in caplog.text
+
+
+# ===== #518 저장된 PDF 전문을 2패스에 넣고 1패스는 대체 경로로만 쓴다 =====
+
+PLAN_PAGES = [
+    "기획 의도: 인공지능 예측의 원리를 이해",
+    "활동2: 엔트리로 꺾은선그래프 그리기",
+    "가. Source Code\n선형회귀를 모델 학습을 통한 유소년층 인구 구성비 예측하기\n"
+    "엔트리를 이용한 유소년 구성비 예측 프로그램 만들기",
+    "참고 사이트: 이지통계",
+]
+
+
+def _store_pdf(monkeypatch, tmp_path, upload, pages):
+    """업로드 행의 PDF 가 저장돼 있고 pypdf 가 pages 를 돌려주게 한다."""
+    folder = tmp_path / "uploads" / str(upload.user_id)
+    folder.mkdir(parents=True)
+    (folder / upload.filename).write_bytes(b"")
+    monkeypatch.setattr(lessonplan_source, "UPLOADS_DIR", tmp_path / "uploads")
+    reads = []
+
+    def reader(path):
+        reads.append(path)
+        return SimpleNamespace(
+            pages=[SimpleNamespace(extract_text=lambda t=t: t) for t in pages]
+        )
+
+    monkeypatch.setattr(lessonplan_source, "PdfReader", reader)
+    return reads
+
+
+@pytest.mark.asyncio
+async def test_stored_pdf_text_goes_to_pass2_without_pass1(
+    session, monkeypatch, tmp_path
+):
+    u, up = await _seed_user_and_upload(session)
+    _store_pdf(monkeypatch, tmp_path, up, PLAN_PAGES)
+    svc = LessonPlanAnalysisService(db=session)
+
+    result, seen, mock_save = await _analyze_real_wrapper(svc, u.id, [GOOD])
+
+    assert result["success"] is True
+    assert seen == ["pass2"]
+    (call,) = svc.client.models.generate_content.call_args_list
+    contents = call.kwargs["contents"]
+    assert "\n".join(PLAN_PAGES) in contents
+    assert "**평가 대상 수업 지도안 원문" in contents
+    (tool,) = call.kwargs["config"].tools
+    assert tool.file_search.file_search_store_names == ["rubric-store"]
+    assert tool.file_search.metadata_filter == 'stable_id="active"'
+    assert call.kwargs["config"].temperature == 0.7
+    mock_save.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_check_retry_calls_pass2_again_without_rereading_pdf(
+    session, monkeypatch, tmp_path
+):
+    u, up = await _seed_user_and_upload(session)
+    reads = _store_pdf(monkeypatch, tmp_path, up, PLAN_PAGES)
+    svc = LessonPlanAnalysisService(db=session)
+
+    result, seen, mock_save = await _analyze_real_wrapper(
+        svc, u.id, [BAD, GOOD]
+    )
+
+    assert result["success"] is True
+    assert seen == ["pass2", "pass2"]
+    assert len(reads) == 1
+    first, second = svc.client.models.generate_content.call_args_list
+    assert first.kwargs["contents"] == second.kwargs["contents"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pages", [None, [" \n", "\t"]], ids=["파일 없음", "공백뿐"]
+)
+async def test_pass1_is_the_fallback_when_pdf_gives_no_text(
+    session, monkeypatch, tmp_path, pages
+):
+    u, up = await _seed_user_and_upload(session)
+    if pages is None:
+        monkeypatch.setattr(lessonplan_source, "UPLOADS_DIR", tmp_path)
+    else:
+        _store_pdf(monkeypatch, tmp_path, up, pages)
+    svc = LessonPlanAnalysisService(db=session)
+
+    result, seen, _ = await _analyze_real_wrapper(svc, u.id, [GROUNDED, GOOD])
+
+    assert result["success"] is True
+    assert seen == ["pass1", "pass2"]
+    pass2 = svc.client.models.generate_content.call_args_list[1]
+    assert "---\n지도안 원문\n---" in pass2.kwargs["contents"]
+
+
+def _raising_reader(path):
+    raise PdfReadError("SECRETPATH broken")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "broken, kind",
+    [("reader", "PdfReadError"), ("truncated", "PdfStreamError")],
+    ids=["읽기 오류", "잘린 파일"],
+)
+async def test_unreadable_stored_pdf_falls_back_to_pass1(
+    session, monkeypatch, tmp_path, caplog, broken, kind
+):
+    u, up = await _seed_user_and_upload(session)
+    if broken == "reader":
+        _store_pdf(monkeypatch, tmp_path, up, [])
+        monkeypatch.setattr(lessonplan_source, "PdfReader", _raising_reader)
+    else:
+        # 복사·복원 중 잘린 실제 PDF 를 진짜 PdfReader 로 읽는다 (#518)
+        folder = tmp_path / "uploads" / str(up.user_id)
+        folder.mkdir(parents=True)
+        (folder / up.filename).write_bytes(text_pdf()[:200])
+        monkeypatch.setattr(
+            lessonplan_source, "UPLOADS_DIR", tmp_path / "uploads"
+        )
+    svc = LessonPlanAnalysisService(db=session)
+
+    with caplog.at_level(logging.WARNING, logger=SERVICE_LOGGER):
+        result, seen, mock_save = await _analyze_real_wrapper(
+            svc, u.id, [GROUNDED, GOOD]
+        )
+
+    assert result["success"] is True
+    assert seen == ["pass1", "pass2"]
+    mock_save.assert_called_once()
+    assert _messages(caplog, logging.WARNING, "PDF 읽기 실패") == [
+        f"분석 지도안 PDF 읽기 실패: {kind}"
+    ]
+    assert "SECRETPATH" not in caplog.text

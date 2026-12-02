@@ -759,7 +759,9 @@ async def env465(tmp_path, monkeypatch):
     slept, saved, analysis_gens = [], [], []
     monkeypatch.setattr(time, "sleep", slept.append)
 
-    def fake_analysis_generate(client, model, prompt, rubric, user, filt):
+    def fake_analysis_generate(
+        client, model, prompt, rubric, user, filt, lesson_text
+    ):
         analysis_gens.append({"filter": filt, "scope": _SCOPE.get()})
         return SimpleNamespace(text=VALID_SECTIONS, candidates=[])
 

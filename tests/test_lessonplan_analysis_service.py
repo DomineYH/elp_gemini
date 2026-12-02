@@ -30,6 +30,7 @@ def _reach_store_lookup(service):
         original_filename="plan.pdf",
         fs_document_id="documents/d",
         fs_store_id="fileSearchStores/u",
+        user_id=123,
     )
     service._find_existing_report_for_latest_upload = AsyncMock(
         return_value=(upload, None)
