@@ -262,7 +262,10 @@ def test_only_three_most_recent_pictures(ready, fake_gemini, monkeypatch):
         ]
         assert [data for _, data, _ in images] == pics[1:]
     for kw in seen:
-        for n in range(1, 5):
+        # 상한 밖 그림 줄에는 번호를 달지 않는다 (#516)
+        assert "교사(전체): 그림 1 (지금은 볼 수 없는 그림)" in kw["user"]
+        assert "(제시 그림 1)" not in kw["user"]
+        for n in range(2, 5):
             assert f"교사(전체): 그림 {n} (제시 그림 {n})" in kw["user"]
 
 
