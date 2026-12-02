@@ -426,7 +426,7 @@ def test_routing_blocked_response_is_marked(recorder):
     assert result.blocked is True and result.parsed is None
 
 
-def test_routing_image_timeout_is_not_retried(ready, recorder, sim_db):
+def test_routing_image_timeout_is_retried_once(ready, recorder, sim_db):
     sid, personas = _create(ready)
     before = len(_rows(sim_db, sid))
     rec = recorder(httpx.ReadTimeout("timed out"))
@@ -434,7 +434,8 @@ def test_routing_image_timeout_is_not_retried(ready, recorder, sim_db):
     r = _say(ready, sid, picture=png())
     assert r.status_code == 503
     assert _code(r) == "MODEL_TIMEOUT"
-    assert len(rec.kw) == len(personas)
+    # 그림 호출은 시간 초과를 한 번만 다시 부른다 (#515)
+    assert len(rec.kw) == 2 * len(personas)
     assert len(_rows(sim_db, sid)) == before
     assert _files() == []
 
