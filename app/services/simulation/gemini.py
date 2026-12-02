@@ -132,23 +132,40 @@ def call_structured(
             ),
         }
 
+    # 그림 호출만 시간 초과를 한 번 다시 부른다. 429·5xx 3회와 따로 센다 (#515)
+    timeout_retries = 1 if images else 0
+
     @retry_on_resource_exhausted(
         max_attempts=3, initial_wait=2.0, max_wait=16.0
     )
     def _generate():
+        nonlocal timeout_retries
         # 첫 호출 lru_cache 경합의 미캐시 Client가 호출 중 닫히지 않게 참조를 잡아 둔다 (#275)
         client = _client()
-        return client.models.generate_content(
-            model=model,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system,
-                temperature=TEMPERATURE,
-                response_mime_type="application/json",
-                response_schema=schema,
-                **extra,
-            ),
-        )
+        while True:
+            try:
+                return client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system,
+                        temperature=TEMPERATURE,
+                        response_mime_type="application/json",
+                        response_schema=schema,
+                        **extra,
+                    ),
+                )
+            except httpx.TimeoutException as e:
+                if not timeout_retries:
+                    raise
+                timeout_retries -= 1
+                # str(e)에는 응답 머리글이 실릴 수 있어 종류만 남긴다
+                logger.warning(
+                    "simulation %s picture call %s, retrying once (persona_key=%s)",
+                    kind,
+                    type(e).__name__,
+                    persona_key,
+                )
 
     started = time.perf_counter()
     response = _generate()
