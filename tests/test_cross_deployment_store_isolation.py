@@ -342,8 +342,8 @@ async def test_qna_and_analysis_search_the_store_of_the_own_row(
         world.cloud.searched.clear()
         res = await world.analyze()
         assert res.status_code == 200, res.text
-        # 1패스는 자기 행의 스토어, 2패스는 평가기준 스토어
-        assert world.cloud.searched == [[store_id], [world.cloud.rubric]]
+        # 저장된 PDF 전문이 있어 1패스 없이 평가기준 스토어만 쓴다 (#518)
+        assert world.cloud.searched == [[world.cloud.rubric]]
         # 분석의 목록 조회는 평가기준 스토어를 찾는 것뿐이라 세지 않는다
         assert world.cloud.calls["create"] == 0
 

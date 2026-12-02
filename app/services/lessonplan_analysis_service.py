@@ -35,6 +35,7 @@ from app.services.file_search_service import (
 )
 from app.services.prompt_loader_service import PromptLoaderService
 from app.services.report_storage_service import ReportStorageService
+from app.services.simulation import lessonplan_source
 from app.utils.gemini_retry import (
     GeminiQuotaExhausted,
     GeminiServerOverloaded,
@@ -181,6 +182,7 @@ def _call_gemini_with_file_search(
     rubric_store_id,
     user_store_id,
     rubric_metadata_filter,
+    lesson_text="",
 ) -> types.GenerateContentResponse | None:
     """두 패스 grounded 평가 (issue #118).
 
@@ -192,8 +194,11 @@ def _call_gemini_with_file_search(
 
     1패스가 지도안 원문을 얻지 못하면 2패스를 부르지 않고 None 을 돌려준다
     (#449). 재시도와 오류 반환은 analyze_lesson_plan 이 한다.
+
+    lesson_text(저장된 PDF 전문)가 있으면 1패스를 건너뛴다 (#518).
     """
-    lesson_text = _retrieve_lessonplan_text(client, model, user_store_id)
+    if not lesson_text.strip():
+        lesson_text = _retrieve_lessonplan_text(client, model, user_store_id)
     if not lesson_text:
         return None
     contents = (
@@ -407,8 +412,13 @@ class LessonPlanAnalysisService:
                 logger.info("프롬프트 구성 완료 (Store 역할 명시 포함)")
 
                 # 3. Gemini API 호출 (File Search - 평가기준 우선 순서)
-                # 원문이 검사를 통과하지 못하면 두 패스를 한 번 더 부르고,
-                # 그래도 나쁘면 저장하지 않는다(저장되면 409 로 굳는다) (#439)
+                # 원문이 검사를 통과하지 못하면 한 번 더 부르고(PDF 는 다시
+                # 읽지 않는다, #518), 그래도 나쁘면 저장하지 않는다(저장되면
+                # 409 로 굳는다) (#439)
+                lesson_text = await asyncio.to_thread(
+                    lessonplan_source.extract_text, latest_upload
+                )
+                logger.info("분석 지도안 PDF 텍스트 chars=%d", len(lesson_text))
                 for attempt in (1, 2):
                     response = await asyncio.to_thread(
                         _call_gemini_with_file_search,
@@ -418,6 +428,7 @@ class LessonPlanAnalysisService:
                         rubric_store_id,
                         user_store_id,
                         rubric_metadata_filter,
+                        lesson_text,
                     )
                     if response is None:
                         # 1패스가 지도안을 찾지 못해 2패스를 건너뛰었다 (#449)

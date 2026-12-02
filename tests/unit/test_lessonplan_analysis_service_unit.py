@@ -33,6 +33,7 @@ def _indexed_upload(original_filename="plan.pdf"):
         original_filename=original_filename,
         fs_document_id="documents/d",
         fs_store_id="fileSearchStores/user123",
+        user_id=123,
     )
 
 
