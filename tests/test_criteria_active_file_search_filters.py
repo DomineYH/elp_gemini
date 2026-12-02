@@ -1147,7 +1147,7 @@ async def test_missing_alias_document(env465):
     assert res.json()["criteria_notice"] == "활성 평가기준이 없습니다."
 
     res, in_progress = await _analyze(env)
-    assert res.status_code == 500, res.text
+    assert res.status_code == 503, res.text
     assert (env.analysis_gens, env.saved, in_progress) == ([], [], False)
     assert await env.state() == ("ok", None)
 
