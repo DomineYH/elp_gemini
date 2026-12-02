@@ -850,49 +850,129 @@ class TestLessonPlanAnalysisService:
 
         assert names == ["최신 기준", "구버전 기준"]
 
-    @pytest.mark.asyncio
-    async def test_collect_active_criteria_display_names_skips_missing_alias(
-        self, service, caplog
-    ):
-        """alias 가 None/빈 문자열인 active 항목은 결과에서 제외되고
-        경고 로그가 남는다."""
+    @staticmethod
+    def _alias_map(*entries):
+        """(stable_id, alias, activated_at 일) 로 active alias_map 을 만든다."""
         from app.schemas.alias_map import AliasMap, AliasMapEntry
 
-        alias_map = AliasMap(
+        return AliasMap(
             schema_version=1,
-            updated_at="2026-05-27T00:00:00Z",
+            updated_at="2026-12-02T00:00:00Z",
             entries={
-                "01ALIASNONE": AliasMapEntry(
-                    alias=None,
+                stable_id: AliasMapEntry(
+                    alias=alias,
                     status="active",
-                    activated_at="2026-05-25T00:00:00Z",
-                ),
-                "01EMPTY": AliasMapEntry(
-                    alias="",
-                    status="active",
-                    activated_at="2026-05-24T00:00:00Z",
-                ),
-                "01OK": AliasMapEntry(
-                    alias="정상 alias",
-                    status="active",
-                    activated_at="2026-05-23T00:00:00Z",
-                ),
+                    activated_at=f"2026-12-{day:02d}T00:00:00Z",
+                )
+                for stable_id, alias, day in entries
             },
         )
 
+    @staticmethod
+    async def _collect(service, alias_map):
         with patch(
             "app.services.criteria_alias_map_service"
             ".CriteriaAliasMapService.fetch",
             new=AsyncMock(return_value=("doc/name", alias_map)),
         ):
-            with caplog.at_level("WARNING"):
-                names = await service._collect_active_criteria_display_names()
+            return await service._collect_active_criteria_display_names()
 
-        assert names == ["정상 alias"]
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("alias", [None, "", "   "])
+    async def test_collect_active_criteria_display_names_title_fallback(
+        self, service, mock_db, alias
+    ):
+        """#519: alias 가 없으면 DB 캐시의 제목(파일명)을 그대로 적는다."""
+        mock_db.execute.return_value.all.return_value = [
+            ("01NOALIAS", "1_초등정보교육과정.pdf")
+        ]
+
+        names = await self._collect(
+            service, self._alias_map(("01NOALIAS", alias, 2))
+        )
+
+        assert service._render_file_search_references_section(
+            criteria_aliases=names,
+            lessonplan_original_filename="lessonplan_ko.pdf",
+        ) == ("- 1_초등정보교육과정.pdf\n- lessonplan_ko.pdf")
+        # 읽기 전용 조회 한 번, alias 가 없는 stable_id 만 묻는다
+        assert mock_db.execute.await_count == 1
+        stmt = mock_db.execute.await_args.args[0]
+        assert stmt.is_select
+        assert stmt.compile().params["stable_id_1"] == ["01NOALIAS"]
+
+    @pytest.mark.asyncio
+    async def test_collect_active_criteria_display_names_mixed_keeps_order(
+        self, service, mock_db
+    ):
+        """#519: alias 있는 기준과 없는 기준이 activated_at 내림차순으로
+        함께 나오고, alias 가 있으면 제목을 쓰지 않는다."""
+        mock_db.execute.return_value.all.return_value = [
+            ("01NEW", "1_초등정보교육과정.pdf"),
+            ("01OLD", "쓰이지 않는 제목.pdf"),
+        ]
+
+        names = await self._collect(
+            service,
+            self._alias_map(
+                ("01OLD", "2022 개정 정보과", 1), ("01NEW", None, 2)
+            ),
+        )
+
+        assert names == ["1_초등정보교육과정.pdf", "2022 개정 정보과"]
+
+    @pytest.mark.asyncio
+    async def test_collect_active_criteria_display_names_no_db_when_aliased(
+        self, service, mock_db
+    ):
+        """#519: alias 가 모두 있으면 DB 를 조회하지 않는다."""
+        names = await self._collect(
+            service, self._alias_map(("01A", "A 기준", 1))
+        )
+
+        assert names == ["A 기준"]
+        mock_db.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "rows", [[], [("01NOTITLE", "")], [("01NOTITLE", None)]]
+    )
+    async def test_collect_active_criteria_display_names_skips_without_title(
+        self, service, mock_db, caplog, rows
+    ):
+        """#519: alias 도 제목도 없으면 그 항목만 빼고 경고를 남긴다."""
+        mock_db.execute.return_value.all.return_value = rows
+
+        with caplog.at_level("WARNING"):
+            names = await self._collect(
+                service,
+                self._alias_map(("01NOTITLE", None, 2), ("01OK", "정상", 1)),
+            )
+
+        assert names == ["정상"]
+        assert [
+            r.levelname
+            for r in caplog.records
+            if "stable_id=01NOTITLE" in r.message
+        ] == ["WARNING"]
+
+    @pytest.mark.asyncio
+    async def test_collect_active_criteria_display_names_lookup_error(
+        self, service, mock_db, caplog
+    ):
+        """#519: 제목 조회가 실패해도 예외 없이 나머지 목록을 돌려준다."""
+        mock_db.execute.side_effect = RuntimeError("db down")
+
+        with caplog.at_level("WARNING"):
+            names = await self._collect(
+                service,
+                self._alias_map(("01NOALIAS", None, 2), ("01OK", "정상", 1)),
+            )
+
+        assert names == ["정상"]
         assert any(
-            "alias 누락" in record.message
-            or "alias missing" in record.message.lower()
-            for record in caplog.records
+            r.levelname == "WARNING" and "stable_id=01NOALIAS" in r.message
+            for r in caplog.records
         )
 
     @pytest.mark.asyncio

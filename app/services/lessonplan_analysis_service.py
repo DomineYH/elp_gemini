@@ -934,7 +934,7 @@ class LessonPlanAnalysisService:
         정렬: activated_at 내림차순, stable_id 내림차순 (CriteriaVectorService
         ._get_active_stable_ids 와 동일한 정책).
 
-        alias 가 None/빈 항목은 결과에서 제외하고 경고 로그를 남긴다.
+        alias 가 None/빈 항목은 DB 캐시의 제목으로 대신하고, 제목도 없으면 제외하고 경고 로그를 남긴다.
         alias_map fetch 자체가 실패하면 빈 리스트를 반환하고 예외를
         전파하지 않는다.
         """
@@ -977,16 +977,48 @@ class LessonPlanAnalysisService:
             reverse=True,
         )
 
+        # 업로드 직후의 기준은 alias 가 없다: DB 캐시의 제목(파일명)으로 대신한다 (#519)
+        missing = [
+            stable_id
+            for stable_id, entry in active_entries
+            if not (entry.alias or "").strip()
+        ]
+        titles: dict[str, str] = {}
+        if missing:
+            from app.models.criteria import Criteria
+
+            try:
+                rows = await self.db.execute(
+                    select(Criteria.stable_id, Criteria.title)
+                    .where(Criteria.stable_id.in_(missing))
+                    .order_by(Criteria.id)
+                )
+                titles = {
+                    stable_id: (title or "").strip()
+                    for stable_id, title in rows.all()
+                }
+            except Exception as exc:
+                logger.warning(
+                    "활성 평가기준 제목 조회 실패: %s", safe_error_text(exc)
+                )
+
         names: list[str] = []
         for stable_id, entry in active_entries:
-            alias = (entry.alias or "").strip()
-            if not alias:
-                logger.warning(
+            name = (entry.alias or "").strip()
+            if not name:
+                name = titles.get(stable_id)
+                if not name:
+                    logger.warning(
+                        f"활성 평가기준 alias 누락, 제목도 없음: "
+                        f"stable_id={stable_id} "
+                        "(보고서 참고 문서 목록에서 제외)"
+                    )
+                    continue
+                logger.info(
                     f"활성 평가기준 alias 누락: stable_id={stable_id} "
-                    "(보고서 참고 문서 목록에서 제외)"
+                    "(제목으로 대체)"
                 )
-                continue
-            names.append(alias)
+            names.append(name)
         return names
 
     @staticmethod
