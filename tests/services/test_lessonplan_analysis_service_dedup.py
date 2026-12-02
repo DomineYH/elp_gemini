@@ -11,6 +11,7 @@ import pytest
 import pytest_asyncio
 from google.genai import errors as genai_errors
 from google.genai import types
+from pypdf.errors import PdfReadError
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -25,6 +26,7 @@ from app.services.lessonplan_analysis_service import (
 from app.services.report_storage_service import ReportStorageService
 from app.services.simulation import lessonplan_source
 from app.utils.gemini_retry import GeminiQuotaExhausted, GeminiServerOverloaded
+from tests.pdf_samples import text_pdf
 
 # #439: 저장 전 검사를 통과하는 1~5절 제목 본문
 VALID_SECTIONS = "".join(f"## {n}. 절\n\n본문\n\n" for n in range(1, 6))
@@ -1761,3 +1763,44 @@ async def test_pass1_is_the_fallback_when_pdf_gives_no_text(
     assert seen == ["pass1", "pass2"]
     pass2 = svc.client.models.generate_content.call_args_list[1]
     assert "---\n지도안 원문\n---" in pass2.kwargs["contents"]
+
+
+def _raising_reader(path):
+    raise PdfReadError("SECRETPATH broken")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "broken, kind",
+    [("reader", "PdfReadError"), ("truncated", "PdfStreamError")],
+    ids=["읽기 오류", "잘린 파일"],
+)
+async def test_unreadable_stored_pdf_falls_back_to_pass1(
+    session, monkeypatch, tmp_path, caplog, broken, kind
+):
+    u, up = await _seed_user_and_upload(session)
+    if broken == "reader":
+        _store_pdf(monkeypatch, tmp_path, up, [])
+        monkeypatch.setattr(lessonplan_source, "PdfReader", _raising_reader)
+    else:
+        # 복사·복원 중 잘린 실제 PDF 를 진짜 PdfReader 로 읽는다 (#518)
+        folder = tmp_path / "uploads" / str(up.user_id)
+        folder.mkdir(parents=True)
+        (folder / up.filename).write_bytes(text_pdf()[:200])
+        monkeypatch.setattr(
+            lessonplan_source, "UPLOADS_DIR", tmp_path / "uploads"
+        )
+    svc = LessonPlanAnalysisService(db=session)
+
+    with caplog.at_level(logging.WARNING, logger=SERVICE_LOGGER):
+        result, seen, mock_save = await _analyze_real_wrapper(
+            svc, u.id, [GROUNDED, GOOD]
+        )
+
+    assert result["success"] is True
+    assert seen == ["pass1", "pass2"]
+    mock_save.assert_called_once()
+    assert _messages(caplog, logging.WARNING, "PDF 읽기 실패") == [
+        f"분석 지도안 PDF 읽기 실패: {kind}"
+    ]
+    assert "SECRETPATH" not in caplog.text
