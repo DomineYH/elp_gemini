@@ -65,6 +65,9 @@ _NOT_RETRIEVED_MESSAGE = (
 _INDEX_MISSING_MESSAGE = (
     "지도안 검색 색인이 없습니다. 지도안을 다시 업로드한 뒤 분석해 주세요."
 )
+_CRITERIA_NOT_RETRIEVED_MESSAGE = (
+    "평가기준을 불러오지 못했습니다. 잠시 후 다시 시도해주세요."
+)
 
 
 def _finish_reason_name(response) -> Optional[str]:
@@ -75,6 +78,17 @@ def _finish_reason_name(response) -> Optional[str]:
     )
     name = getattr(reason, "name", reason)
     return name if isinstance(name, str) else None
+
+
+def _grounding_chunk_count(response) -> int:
+    """첫 후보의 grounding chunk 수. 후보·메타데이터가 없으면 0."""
+    candidates = getattr(response, "candidates", None) or []
+    metadata = (
+        getattr(candidates[0], "grounding_metadata", None)
+        if candidates
+        else None
+    )
+    return len(getattr(metadata, "grounding_chunks", None) or [])
 
 
 def _report_problems(text: str, finish_reason: Optional[str]) -> list[str]:
@@ -445,22 +459,32 @@ class LessonPlanAnalysisService:
                     else:
                         raw_report = response.text or ""
                         reason = _finish_reason_name(response)
-                        tokens = getattr(
-                            getattr(response, "usage_metadata", None),
-                            "candidates_token_count",
-                            None,
+                        usage = getattr(response, "usage_metadata", None)
+                        tokens = getattr(usage, "candidates_token_count", None)
+                        chunks = _grounding_chunk_count(response)
+                        tool_tokens = getattr(
+                            usage, "tool_use_prompt_token_count", None
                         )
                         logger.info(
                             "분석 응답 attempt=%d finish_reason=%s "
-                            "output_tokens=%s chars=%d",
+                            "output_tokens=%s chars=%d "
+                            "grounding_chunks=%d tool_tokens=%s",
                             attempt,
                             reason,
                             tokens,
                             len(raw_report),
+                            chunks,
+                            tool_tokens,
                         )
                         problems = _report_problems(raw_report, reason)
                         error_code = "INVALID_REPORT"
                         error = _INVALID_REPORT_MESSAGE
+                        # 형식이 멀쩡해도 검색이 돌지 않았으면 평가기준을 지어낸
+                        # 보고서다. 근거 메타데이터만 빈 응답은 통과한다 (#520)
+                        if not (problems or chunks or tool_tokens):
+                            problems = ["평가기준 검색 안 함"]
+                            error_code = "CRITERIA_NOT_RETRIEVED"
+                            error = _CRITERIA_NOT_RETRIEVED_MESSAGE
                     if not problems:
                         break
                     logger.warning(

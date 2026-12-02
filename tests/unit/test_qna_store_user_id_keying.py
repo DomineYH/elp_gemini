@@ -243,7 +243,13 @@ class FakeGenai:
             self.configs.append(config)
             if contents == _LESSONPLAN_RETRIEVE_QUERY:
                 return pass1
-            return SimpleNamespace(text=answer, candidates=[])
+            return SimpleNamespace(
+                text=answer,
+                candidates=[],
+                usage_metadata=SimpleNamespace(
+                    tool_use_prompt_token_count=9499
+                ),
+            )
 
         self.models = SimpleNamespace(
             generate_content=count("generate", generate)
