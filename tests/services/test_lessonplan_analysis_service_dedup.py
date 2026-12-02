@@ -890,8 +890,13 @@ INVALID_REPORT = {
 }
 
 
-def _response(text, finish_reason=None, tokens=6366):
-    """2패스 응답 대역. finish_reason 이 None 이면 후보 없음(미상)."""
+def _response(
+    text, finish_reason=None, tokens=6366, tool_tokens=9499, chunks=0
+):
+    """2패스 응답 대역. finish_reason 이 None 이면 후보 없음(미상).
+
+    기본값은 평가기준을 검색했지만 근거 메타데이터는 빈 응답이다 (#520).
+    """
     return SimpleNamespace(
         text=text,
         candidates=(
@@ -899,11 +904,17 @@ def _response(text, finish_reason=None, tokens=6366):
             if finish_reason is None
             else [
                 SimpleNamespace(
-                    finish_reason=finish_reason, grounding_metadata=None
+                    finish_reason=finish_reason,
+                    grounding_metadata=SimpleNamespace(
+                        grounding_chunks=[object()] * chunks
+                    ),
                 )
             ]
         ),
-        usage_metadata=SimpleNamespace(candidates_token_count=tokens),
+        usage_metadata=SimpleNamespace(
+            candidates_token_count=tokens,
+            tool_use_prompt_token_count=tool_tokens,
+        ),
     )
 
 
@@ -1804,3 +1815,151 @@ async def test_unreadable_stored_pdf_falls_back_to_pass1(
         f"분석 지도안 PDF 읽기 실패: {kind}"
     ]
     assert "SECRETPATH" not in caplog.text
+
+
+# ===== #520 평가기준을 검색하지 않은 2패스 응답은 저장하지 않는다 =====
+
+NOT_SEARCHED = {
+    "success": False,
+    "error_code": "CRITERIA_NOT_RETRIEVED",
+    "error": "평가기준을 불러오지 못했습니다. 잠시 후 다시 시도해주세요.",
+}
+NOT_SEARCHED_WARNING = "분석 보고서 검사 실패 attempt=%d 평가기준 검색 안 함"
+
+
+def _unsearched(tool_tokens=None, usage=True):
+    """형식은 정상이고 근거 청크·도구 토큰이 없는 2패스 응답."""
+    response = _response(
+        "FAKEMARK\n\n" + VALID_SECTIONS,
+        types.FinishReason.STOP,
+        tool_tokens=tool_tokens,
+    )
+    if not usage:
+        response.usage_metadata = None
+    return response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first",
+    [_unsearched(), _unsearched(tool_tokens=0), _unsearched(usage=False)],
+    ids=["도구 토큰 None", "도구 토큰 0", "usage_metadata None"],
+)
+async def test_unsearched_report_is_retried_once_then_saved(
+    session, caplog, first
+):
+    u, up = await _seed_user_and_upload(session)
+    svc = LessonPlanAnalysisService(db=session)
+    good = _response(
+        "GOODMARK\n\n" + VALID_SECTIONS, types.FinishReason.STOP, chunks=5
+    )
+
+    with caplog.at_level(logging.INFO, logger=SERVICE_LOGGER):
+        result, mock_gemini, mock_save = await _analyze(
+            svc, u.id, [first, good]
+        )
+
+    assert result["success"] is True
+    assert mock_gemini.call_count == 2
+    saved = mock_save.call_args.kwargs["report_content"]
+    assert "GOODMARK" in saved
+    assert "FAKEMARK" not in saved
+    assert len(await _report_rows(session, up.id)) == 1
+    assert _messages(caplog, logging.WARNING, "검사 실패") == [
+        NOT_SEARCHED_WARNING % 1
+    ]
+    first_info, second_info = _messages(caplog, logging.INFO, "분석 응답")
+    tool_tokens = getattr(
+        first.usage_metadata, "tool_use_prompt_token_count", None
+    )
+    assert f"grounding_chunks=0 tool_tokens={tool_tokens}" in first_info
+    assert "grounding_chunks=5 tool_tokens=9499" in second_info
+
+
+@pytest.mark.asyncio
+async def test_unsearched_twice_saves_nothing_and_stays_retryable(
+    session, caplog
+):
+    u, up = await _seed_user_and_upload(session)
+    svc = LessonPlanAnalysisService(db=session)
+
+    with caplog.at_level(logging.INFO, logger=SERVICE_LOGGER):
+        result, mock_gemini, mock_save = await _analyze(
+            svc, u.id, [_unsearched(), _unsearched()]
+        )
+
+    assert result == NOT_SEARCHED
+    assert mock_gemini.call_count == 2
+    mock_save.assert_not_called()
+    assert await _report_rows(session, up.id) == []
+    assert _messages(caplog, logging.WARNING, "검사 실패") == [
+        NOT_SEARCHED_WARNING % 1,
+        NOT_SEARCHED_WARNING % 2,
+    ]
+
+    # 실패 직후 같은 업로드: 409 가 아니라 새로 분석된다
+    retry, mock_gemini, mock_save = await _analyze(svc, u.id, [GOOD])
+    assert retry["success"] is True
+    assert mock_gemini.call_count == 1
+    assert len(await _report_rows(session, up.id)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks, tool_tokens",
+    [(0, 9503), (5, 10443), (4, None)],
+    ids=["검색함·근거 메타 없음", "근거 있음", "근거만 있음"],
+)
+async def test_report_with_search_evidence_is_saved_without_retry(
+    session, caplog, chunks, tool_tokens
+):
+    u, up = await _seed_user_and_upload(session)
+    svc = LessonPlanAnalysisService(db=session)
+    response = _response(
+        VALID_SECTIONS,
+        types.FinishReason.STOP,
+        tool_tokens=tool_tokens,
+        chunks=chunks,
+    )
+
+    with caplog.at_level(logging.INFO, logger=SERVICE_LOGGER):
+        result, mock_gemini, mock_save = await _analyze(svc, u.id, [response])
+
+    assert result["success"] is True
+    assert mock_gemini.call_count == 1
+    mock_save.assert_called_once()
+    assert len(result["citations"]["grounding_chunks"]) == chunks
+    assert _messages(caplog, logging.WARNING, "검사 실패") == []
+    (info,) = _messages(caplog, logging.INFO, "분석 응답")
+    assert f"grounding_chunks={chunks} tool_tokens={tool_tokens}" in info
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "steps, expected",
+    [
+        ([BAD, _unsearched()], NOT_SEARCHED),
+        ([_unsearched(), BAD], INVALID_REPORT),
+        (
+            [BAD, _response("## 1. 절\n", tool_tokens=None)],
+            INVALID_REPORT,
+        ),
+    ],
+    ids=[
+        "형식 불량 → 검색 안 함",
+        "검색 안 함 → 형식 불량",
+        "형식 불량이면서 검색 안 함",
+    ],
+)
+async def test_check_budget_is_two_attempts_and_last_reason_wins(
+    session, steps, expected
+):
+    u, up = await _seed_user_and_upload(session)
+    svc = LessonPlanAnalysisService(db=session)
+
+    result, mock_gemini, mock_save = await _analyze(svc, u.id, steps)
+
+    assert result == expected
+    assert mock_gemini.call_count == 2
+    mock_save.assert_not_called()
+    assert await _report_rows(session, up.id) == []

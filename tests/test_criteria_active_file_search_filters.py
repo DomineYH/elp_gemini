@@ -763,7 +763,11 @@ async def env465(tmp_path, monkeypatch):
         client, model, prompt, rubric, user, filt, lesson_text
     ):
         analysis_gens.append({"filter": filt, "scope": _SCOPE.get()})
-        return SimpleNamespace(text=VALID_SECTIONS, candidates=[])
+        return SimpleNamespace(
+            text=VALID_SECTIONS,
+            candidates=[],
+            usage_metadata=SimpleNamespace(tool_use_prompt_token_count=9499),
+        )
 
     def fake_save(self, **kwargs):
         saved.append(kwargs)
