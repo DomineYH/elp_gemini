@@ -415,9 +415,16 @@ class LessonPlanAnalysisService:
                 # 원문이 검사를 통과하지 못하면 한 번 더 부르고(PDF 는 다시
                 # 읽지 않는다, #518), 그래도 나쁘면 저장하지 않는다(저장되면
                 # 409 로 굳는다) (#439)
-                lesson_text = await asyncio.to_thread(
-                    lessonplan_source.extract_text, latest_upload
-                )
+                try:
+                    lesson_text = await asyncio.to_thread(
+                        lessonplan_source.extract_text, latest_upload
+                    )
+                except Exception as e:
+                    # 잘리거나 읽을 수 없는 PDF 는 파일 없음처럼 1패스로 간다 (#518)
+                    logger.warning(
+                        "분석 지도안 PDF 읽기 실패: %s", type(e).__name__
+                    )
+                    lesson_text = ""
                 logger.info("분석 지도안 PDF 텍스트 chars=%d", len(lesson_text))
                 for attempt in (1, 2):
                     response = await asyncio.to_thread(
