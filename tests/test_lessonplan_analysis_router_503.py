@@ -67,14 +67,26 @@ async def test_analyze_returns_503_on_model_overloaded(client):
 
 
 @pytest.mark.asyncio
-async def test_analyze_returns_503_without_retry_after_on_criteria_sync(client):
-    """#469: 평가기준 동기화가 필요하면 Retry-After 없는 503 으로 멈춘다."""
-    detail = "평가기준 동기화가 필요합니다. 관리자에게 문의하세요."
-    mock_result = {
-        "success": False,
-        "error_code": "CRITERIA_SYNC_REQUIRED",
-        "error": detail,
-    }
+@pytest.mark.parametrize(
+    "error_code, detail",
+    [
+        (
+            "CRITERIA_SYNC_REQUIRED",
+            "평가기준 동기화가 필요합니다. 관리자에게 문의하세요.",
+        ),
+        (
+            "NO_ACTIVE_CRITERIA",
+            "활성 평가기준이 없습니다. "
+            "관리자에게 평가기준 활성화를 요청해주세요.",
+        ),
+    ],
+    ids=["CRITERIA_SYNC_REQUIRED", "NO_ACTIVE_CRITERIA"],
+)
+async def test_analyze_returns_503_without_retry_after_on_criteria_sync(
+    client, error_code, detail
+):
+    """#469, #517: 관리자가 고칠 상태는 Retry-After 없는 503 으로 멈춘다."""
+    mock_result = {"success": False, "error_code": error_code, "error": detail}
 
     with patch(
         "app.routers.lessonplan_analysis.LessonPlanAnalysisService"
@@ -89,7 +101,7 @@ async def test_analyze_returns_503_without_retry_after_on_criteria_sync(client):
 
     assert res.status_code == 503
     assert "retry-after" not in res.headers
-    assert res.json()["detail"] == detail
+    assert res.json() == {"detail": detail}
     status_res = await client.get("/api/lessonplan/analyze/status")
     assert status_res.json() == {"in_progress": False}
 

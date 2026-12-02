@@ -107,7 +107,10 @@ async def analyze_lesson_plan(
                     ),
                     headers={"Retry-After": "30"},
                 )
-            if result.get("error_code") == "CRITERIA_SYNC_REQUIRED":
+            if result.get("error_code") in (
+                "CRITERIA_SYNC_REQUIRED",
+                "NO_ACTIVE_CRITERIA",
+            ):
                 # 관리자가 고칠 때까지 가는 상태라 Retry-After 를 주지 않는다 (#469)
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
