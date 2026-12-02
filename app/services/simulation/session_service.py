@@ -857,43 +857,51 @@ def _transcript_line(u: SimulationUtterance, names: dict) -> str:
 # 학생 호출 하나에 붙이는 제시 그림 수: 그 국면에서 볼 수 있는 최근 것만 (#508)
 PICTURE_CAP = 3
 PICTURE_NOTICE = "제시 그림 때문에 반응을 만들지 못했을 수 있습니다."
+# 그 학생 호출에 붙지 않는 그림 줄의 표시 (#516)
+PICTURE_ELSEWHERE = "(다른 학생에게만 보여 준 그림)"
+PICTURE_UNSEEN = "(지금은 볼 수 없는 그림)"
 
 
-def _transcript(utterances, names):
-    """대화 줄과 [(번호, 그림 붙은 교사 발화)]. 그림 붙은 줄 끝에 번호를 단다 (#508)."""
+async def _student_views(session, utterances, names, personas, fresh=None):
+    """학생별 ({id: 대화 줄}, {id: 첨부}). 그림 줄의 표시와 첨부를 여기 한 곳에서 정한다 (#516).
+
+    첨부: 전체 발화와 그 학생에게 한 1:1 발화의 그림 중 최근 PICTURE_CAP장 (#508).
+    붙는 그림의 줄 끝에만 (제시 그림 N)을 달고, 나머지 그림 줄에는 번호 없는 표시를 단다.
+    번호는 장면 안 그림 순서라 학생마다 같다.
+    fresh = {id(발화): 바이트}, 아직 저장하지 않은 이번 발화의 그림 (#508).
+    """
+    # pictured = [(번호, 그림 붙은 교사 발화, 줄 위치)]
     lines, pictured = [], []
     for u in utterances:
         if u.speaker_type == "system":
             continue
-        line = _transcript_line(u, names)
         if pictures.of(u):
-            pictured.append((len(pictured) + 1, u))
-            line += f" (제시 그림 {len(pictured)})"
-        lines.append(line)
-    return lines, pictured
-
-
-async def _images(session, pictured, personas, fresh=None) -> dict[int, list]:
-    """학생별 첨부: 전체 발화와 그 학생에게 한 1:1 발화의 그림 중 최근 PICTURE_CAP장.
-
-    fresh = {id(발화): 바이트}, 아직 저장하지 않은 이번 발화의 그림 (#508).
-    """
-    out, cache = {}, dict(fresh or {})
+            pictured.append((len(pictured) + 1, u, len(lines)))
+        lines.append(_transcript_line(u, names))
+    transcripts, images, cache = {}, {}, dict(fresh or {})
     for p in personas:
-        out[p.id] = []
-        seen = [
-            (n, u) for n, u in pictured if u.target_persona_id in (None, p.id)
+        transcripts[p.id], images[p.id] = list(lines), []
+        mine = [
+            n for n, u, _ in pictured if u.target_persona_id in (None, p.id)
         ]
-        for n, u in seen[-PICTURE_CAP:]:
-            if id(u) not in cache:
-                cache[id(u)] = await asyncio.to_thread(
-                    pictures.read, session, u
-                )
-            if cache[id(u)] is not None:
-                out[p.id].append(
-                    (f"[제시 그림 {n}]", cache[id(u)], pictures.of(u)["mime"])
-                )
-    return out
+        for n, u, at in pictured:
+            mark = PICTURE_UNSEEN if n in mine else PICTURE_ELSEWHERE
+            if n in mine[-PICTURE_CAP:]:
+                if id(u) not in cache:
+                    cache[id(u)] = await asyncio.to_thread(
+                        pictures.read, session, u
+                    )
+                if cache[id(u)] is not None:
+                    images[p.id].append(
+                        (
+                            f"[제시 그림 {n}]",
+                            cache[id(u)],
+                            pictures.of(u)["mime"],
+                        )
+                    )
+                    mark = f"(제시 그림 {n})"
+            transcripts[p.id][at] += f" {mark}"
+    return transcripts, images
 
 
 def _picture_notice(personas, results, images) -> str | None:
@@ -984,21 +992,24 @@ async def say(
         structured=structured,
     )
     names = {p.id: p.display_name for p in personas}
-    transcript, pictured = _transcript(stored + [teacher], names)
     phases = await _phases(db, sid)
     phase = phases[idx]
     history = await _utterances(db, sid)
     responders = [p for p in personas if target in (None, p.id)]
     prev = {p.id: _previous_understanding(stored, p.id) for p in responders}
-    images = await _images(
-        session, pictured, responders, {id(teacher): pic.data} if pic else None
+    transcripts, images = await _student_views(
+        session,
+        stored + [teacher],
+        names,
+        responders,
+        {id(teacher): pic.data} if pic else None,
     )
     results = await gemini.call_many(
         [
             student_call(
                 p,
                 phase,
-                transcript,
+                transcripts[p.id],
                 prev[p.id],
                 phases=phases,
                 history=history,
@@ -1154,23 +1165,22 @@ async def regenerate(
         u.seq for u in stored if u.speaker_type == "teacher" and u.seq < row.seq
     )
     names = {p.id: p.display_name for p in personas}
-    transcript, pictured = _transcript(
-        [u for u in stored if u.seq <= asked], names
-    )
     persona = next(p for p in personas if p.id == persona_id)
     phases = await _phases(db, sid)
     phase = phases[idx]
     prev = _previous_understanding(mine[:-1], persona_id)  # 실패한 그 행 제외
     # 실패한 행은 이번 장면이라 이전 장면 블록에 들어가지 않는다
     history = await _utterances(db, sid)
-    # 원래 호출과 같은 제시 그림을 다시 붙인다 (#508)
-    images = await _images(session, pictured, [persona])
+    # 원래 호출과 같은 대화 줄·제시 그림을 다시 만든다 (#508, #516)
+    transcripts, images = await _student_views(
+        session, [u for u in stored if u.seq <= asked], names, [persona]
+    )
     [result] = await gemini.call_many(
         [
             student_call(
                 persona,
                 phase,
-                transcript,
+                transcripts[persona.id],
                 prev,
                 phases=phases,
                 history=history,
