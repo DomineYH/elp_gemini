@@ -503,9 +503,14 @@ class QnAService:
                 citations = self._extract_citations(grounding)
 
             if two_pass:
+                pass2_titles = _chunk_titles(citations)
+                usage = getattr(response, "usage_metadata", None)
                 logger.info(
-                    "QnA 2패스 grounding titles: %s",
-                    _chunk_titles(citations),
+                    "QnA 2패스 grounding titles: %s grounding_chunks=%d "
+                    "tool_tokens=%s",
+                    pass2_titles,
+                    len(pass2_titles),
+                    getattr(usage, "tool_use_prompt_token_count", None),
                 )
             # 1패스 청크는 뒤에 붙인다: 앞에 넣으면 grounding_supports
             # 의 chunk 인덱스가 어긋난다

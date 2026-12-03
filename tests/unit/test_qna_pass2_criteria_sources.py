@@ -1,0 +1,255 @@
+"""QnA는 사전 검색 없이 답하고, 참고 문서의 평가기준 이름은 2패스 근거 청크에서만 낸다 (#527, #521)"""
+
+import json
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from app.config import settings
+from app.db import Base
+from app.models.chat_messages import ChatMessage, MessageRole
+from app.models.chat_sessions import ChatSession
+from app.models.criteria import Criteria
+from app.models.lessonplan_uploads import LessonPlanUpload
+from app.models.users import User
+from app.repositories.app_state_repository import (
+    KEY_SYNC_STATE,
+    AppStateRepository,
+)
+from app.services.criteria_vector_service import CriteriaVectorService
+from app.services.file_search_service import FileSearchService
+from app.services.lessonplan_analysis_service import (
+    _LESSONPLAN_RETRIEVE_QUERY,
+)
+from app.services.qna_service import QnAService
+
+USER_STORE, RUBRIC_STORE = "fileSearchStores/user", "fileSearchStores/rubric"
+ACTIVE_FILTER = 'stable_id="SID1"'
+PLAN_TITLE = "lessonplan_ko.pdf"
+Q_EVAL = "평가기준에 비추어 이 지도안의 평가 계획은 적절한가요?"
+Q_PLAIN = "이 수업에서 학생들이 어려워할 부분은?"
+C1, C2 = "1_초등정보교육과정.pdf", "2_수업설계루브릭.pdf"
+C1_TWIN = "1_중등정보교육과정.pdf"  # 업로드 이름이 C1과 같은 1_.pdf 가 된다
+_NO_USAGE = object()
+
+
+def _response(text, titles=(), usage=_NO_USAGE):
+    chunks = [
+        SimpleNamespace(retrieved_context=SimpleNamespace(title=t, text="원문"))
+        for t in titles
+    ]
+    response = SimpleNamespace(
+        text=text,
+        candidates=(
+            [
+                SimpleNamespace(
+                    grounding_metadata=SimpleNamespace(grounding_chunks=chunks)
+                )
+            ]
+            if chunks
+            else []
+        ),
+    )
+    if usage is not _NO_USAGE:
+        response.usage_metadata = usage
+    return response
+
+
+class _FakeGenai:
+    """generate_content 를 단계(presearch/pass1/final)로 나눠 기록한다."""
+
+    def __init__(self):
+        self.calls = []
+        self.lesson_text = "평가 계획: 관찰 평가(상·중·하)"
+        self.final = _response("답변")
+        self.models = SimpleNamespace(generate_content=self._generate)
+        self.file_search_stores = SimpleNamespace(
+            list=lambda **kwargs: [
+                SimpleNamespace(
+                    display_name=settings.FS_RUBRIC_STORE_NAME,
+                    name=RUBRIC_STORE,
+                )
+            ]
+        )
+
+    def _generate(self, model=None, contents=None, config=None, **kwargs):
+        if contents == _LESSONPLAN_RETRIEVE_QUERY:
+            stage = "pass1"
+            response = _response(self.lesson_text, [PLAN_TITLE])
+        elif config.system_instruction:
+            stage, response = "final", self.final
+        else:
+            # 질문 문장만 평가기준 스토어에 보내는 사전 검색 (#527 에서 없앴다)
+            stage = "presearch"
+            response = _response(
+                "특정 지도안이 제시되지 않아 일반적인 기준을 안내합니다.",
+                ["1_.pdf"],
+            )
+        self.calls.append(
+            SimpleNamespace(stage=stage, contents=contents, config=config)
+        )
+        return response
+
+    def stages(self):
+        return [c.stage for c in self.calls]
+
+    def final_call(self):
+        return self.calls[-1]
+
+
+def _stores(call):
+    return [
+        t.file_search.file_search_store_names for t in call.config.tools or []
+    ]
+
+
+@pytest_asyncio.fixture
+async def qna(monkeypatch):
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with maker() as db:
+        user = User(username="u527", nickname="u", hashed_password="h")
+        db.add(user)
+        await db.flush()
+        db.add(
+            LessonPlanUpload(
+                user_id=user.id,
+                filename="plan.pdf",
+                original_filename=PLAN_TITLE,
+                fs_document_id=f"{USER_STORE}/documents/d",
+                fs_store_id=USER_STORE,
+            )
+        )
+        session = ChatSession(user_id=user.id, title=PLAN_TITLE)
+        db.add(session)
+        await AppStateRepository(db=db).set(KEY_SYNC_STATE, "ok")
+        await db.commit()
+
+    fake = _FakeGenai()
+    # 사전 검색이 되살아나면 실제 호출 대신 이 대역으로 들어와 세어진다
+    monkeypatch.setattr(FileSearchService, "_client", fake)
+    active_filter = AsyncMock(return_value=ACTIVE_FILTER)
+
+    async def add_criteria(title, alias=None, status="active"):
+        async with maker() as db:
+            row = Criteria(
+                title=title,
+                display_alias=alias,
+                status=status,
+                file_size=1,
+                file_path=f"/srv/criteria/{title}",
+                uploaded_by="admin",
+            )
+            db.add(row)
+            await db.commit()
+            return row.id
+
+    async def set_sync_state(value):
+        async with maker() as db:
+            await AppStateRepository(db=db).set(KEY_SYNC_STATE, value)
+            await db.commit()
+
+    async def ask(question, history=None):
+        with (
+            patch("app.services.qna_service.genai.Client", return_value=fake),
+            patch("app.services.qna_service.FileSearchService") as fs_cls,
+            patch.object(
+                CriteriaVectorService, "active_stable_id_filter", active_filter
+            ),
+        ):
+            fs_cls.return_value.get_rubric_store_id = MagicMock(
+                return_value=RUBRIC_STORE
+            )
+            async with maker() as db:
+                service = QnAService(db)
+                service.prompt_loader.get_prompt = MagicMock(
+                    return_value="system"
+                )
+                if history is not None:
+                    service.get_conversation_history = AsyncMock(
+                        return_value=history
+                    )
+                result = await service.ask_question(
+                    session_id=session.id,
+                    question=question,
+                    user_id=user.id,
+                    username="u527",
+                )
+                await db.commit()
+        async with maker() as db:
+            saved = (
+                (
+                    await db.execute(
+                        select(ChatMessage)
+                        .where(ChatMessage.role == MessageRole.ASSISTANT)
+                        .order_by(ChatMessage.id.desc())
+                    )
+                )
+                .scalars()
+                .first()
+            )
+        return result, saved
+
+    yield SimpleNamespace(
+        ask=ask,
+        fake=fake,
+        add_criteria=add_criteria,
+        set_sync_state=set_sync_state,
+        active_filter=active_filter,
+    )
+    await engine.dispose()
+
+
+def _saved_criteria(saved):
+    return saved.citations["criteria"], json.loads(saved.used_criteria_ids)
+
+
+@pytest.mark.parametrize(
+    "titles, usage, expected",
+    [
+        (
+            ["1_.pdf"],
+            SimpleNamespace(tool_use_prompt_token_count=8460),
+            "QnA 2패스 grounding titles: ['1_.pdf'] "
+            "grounding_chunks=1 tool_tokens=8460",
+        ),
+        (
+            [],
+            None,
+            "QnA 2패스 grounding titles: [] grounding_chunks=0 tool_tokens=None",
+        ),
+        (
+            [],
+            _NO_USAGE,
+            "QnA 2패스 grounding titles: [] grounding_chunks=0 tool_tokens=None",
+        ),
+    ],
+    ids=["grounded", "usage-none", "usage-missing"],
+)
+async def test_pass2_log_line_has_chunk_count_and_tool_tokens(
+    qna, caplog, titles, usage, expected
+):
+    await qna.add_criteria(C1)
+    qna.fake.final = _response("답변", titles, usage=usage)
+
+    with caplog.at_level(logging.INFO, logger="app.services.qna_service"):
+        await qna.ask(Q_EVAL)
+
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("QnA 2패스")
+    ]
+    assert lines == [expected]
