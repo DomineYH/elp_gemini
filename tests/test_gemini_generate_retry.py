@@ -12,7 +12,6 @@ from fastapi import FastAPI
 from google.genai import errors as genai_errors
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 
 from app.db import Base, get_db
 from app.dependencies import get_current_user
@@ -20,9 +19,8 @@ from app.models.chat_messages import ChatMessage
 from app.models.chat_sessions import ChatSession
 from app.models.lessonplan_uploads import LessonPlanUpload
 from app.models.users import User
-from app.routers import evaluations, qna
+from app.routers import qna
 from app.services.criteria_vector_service import CriteriaVectorService
-from app.services.eval_service import EvaluationService
 from app.services.file_search_service import FileSearchService
 from app.services.lessonplan_analysis_service import (
     _LESSONPLAN_RETRIEVE_QUERY,
@@ -297,140 +295,6 @@ async def test_qna_429_quota_fields_stay_out_of_the_response(ask, caplog):
         assert word not in response.text
 
 
-# --- 평가: 기준 검색(search_in_store) + 최종 평가 ----------------------------
-
-
-def _eval_stage(contents, config):
-    return "search" if config.tools else "eval"
-
-
-def _eval_service(**errors):
-    models = FakeModels(_eval_stage, errors)
-    client = SimpleNamespace(models=models, file_search_stores=Mock())
-    client.file_search_stores.list = Mock(
-        return_value=[SimpleNamespace(display_name="rubric", name="fs/r")]
-    )
-    file_search = FileSearchService.__new__(FileSearchService)
-    file_search.client = client
-    file_search._extract_citations = Mock(return_value=[{"title": "기준"}])
-    criteria = CriteriaVectorService.__new__(CriteriaVectorService)
-    criteria.file_search_service = file_search
-    criteria.store_name = "rubric"
-
-    service = EvaluationService.__new__(EvaluationService)
-    service.client = client
-    service.eval_model_name = "m"
-    service.criteria_vector = criteria
-    service.prompt_loader = Mock(get_prompt=Mock(return_value="system"))
-    service.prompt_builder = Mock()
-    service.prompt_builder.build_evaluation_prompt = Mock(return_value="P")
-    service.prompt_builder.parse_evaluation_response = Mock(
-        return_value={"feedback": "좋음"}
-    )
-    service._generate_markdown_report = Mock(return_value="# 보고서")
-    service.analysis_storage = Mock()
-    service.analysis_storage.save_analysis = Mock(
-        return_value={"file_path": "p.md", "filename": "p.md"}
-    )
-    return service, models
-
-
-async def _evaluate(service):
-    test_app = FastAPI()
-    test_app.include_router(evaluations.router)
-    test_app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
-        id=1, username="u"
-    )
-    with (
-        patch.object(evaluations, "EvaluationService", return_value=service),
-        patch.object(
-            CriteriaVectorService,
-            "active_stable_id_filter",
-            AsyncMock(return_value='stable_id="A"'),
-        ),
-    ):
-        async with AsyncClient(
-            transport=ASGITransport(app=test_app),
-            base_url="http://testserver",
-        ) as client:
-            return await client.post(
-                "/api/evaluations", json={"lessonplan_filename": "plan.pdf"}
-            )
-
-
-@pytest.mark.asyncio
-async def test_evaluation_first_responses_call_each_stage_once():
-    service, models = _eval_service()
-
-    response = await _evaluate(service)
-
-    assert response.status_code == 201, response.text
-    assert models.calls == {"search": 1, "eval": 1}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["search", "eval"])
-@pytest.mark.parametrize("error", TRANSIENT)
-async def test_evaluation_transient_error_once_is_retried(stage, error):
-    service, models = _eval_service(**{stage: [error()]})
-
-    response = await _evaluate(service)
-
-    assert response.status_code == 201, response.text
-    other = "eval" if stage == "search" else "search"
-    assert models.calls == {stage: 2, other: 1}
-    service.criteria_vector.file_search_service.client.file_search_stores.list.assert_called_once()
-    service.analysis_storage.save_analysis.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_evaluation_search_and_eval_both_retried_saves_once():
-    service, models = _eval_service(search=[_503()], eval=[_503()])
-
-    response = await _evaluate(service)
-
-    assert response.status_code == 201, response.text
-    assert models.calls == {"search": 2, "eval": 2}
-    service.analysis_storage.save_analysis.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_evaluation_exhausted_is_500_and_saves_nothing():
-    service, models = _eval_service(eval=[_503(), _503(), _503()])
-
-    response = await _evaluate(service)
-
-    assert response.status_code == 500, response.text
-    assert models.calls == {"search": 1, "eval": 3}
-    service.analysis_storage.save_analysis.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["search", "eval"])
-@pytest.mark.parametrize("error", NOT_RETRIED)
-async def test_evaluation_non_transient_error_is_not_retried(stage, error):
-    service, models = _eval_service(**{stage: [error()]})
-
-    response = await _evaluate(service)
-
-    assert response.status_code == 500, response.text
-    assert models.calls[stage] == 1
-    service.analysis_storage.save_analysis.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_evaluation_parse_or_save_failure_does_not_call_model_again():
-    service, models = _eval_service()
-    service.prompt_builder.parse_evaluation_response.side_effect = RuntimeError
-    assert (await _evaluate(service)).status_code == 500
-    assert models.calls == {"search": 1, "eval": 1}
-
-    service, models = _eval_service()
-    service.analysis_storage.save_analysis.side_effect = OSError("disk")
-    assert (await _evaluate(service)).status_code == 500
-    assert models.calls == {"search": 1, "eval": 1}
-
-
 @pytest.mark.asyncio
 async def test_qna_exhausted_first_request_keeps_session_another_tab_used(
     tmp_path, monkeypatch
@@ -548,95 +412,3 @@ async def test_qna_exhausted_first_request_keeps_session_another_tab_used(
     finally:
         resume.set()
         await file_engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_evaluation_criteria_search_failure_hides_sdk_text(caplog):
-    """#485: 평가의 search_criteria() 가 스토어 목록 SDK 403 으로 실패해도 로그에 원문이 없다."""
-    service, _ = _eval_service()
-    service.criteria_vector.file_search_service.client.file_search_stores.list = Mock(
-        side_effect=genai_errors.ClientError(
-            403, {"error": {"code": 403, "message": "sensitive-marker"}}
-        )
-    )
-
-    with pytest.raises(Exception):
-        await service.run_evaluation(user_id=1, lessonplan_filename="plan.pdf")
-
-    assert "평가 실행 실패: ClientError 403" in caplog.text
-    assert "sensitive-marker" not in caplog.text
-
-
-# --- 평가 경로: SDK·전송·DB 오류 원문은 응답에도 로그에도 남기지 않는다 (#494) --
-
-MARK = "sensitive-marker-494"
-NO_CRITERIA = "활성화된 평가 기준이 없습니다. 관리자에게 문의하세요."
-EVAL_500 = "평가 실행 중 오류가 발생했습니다."
-
-
-def _sdk_403():
-    return genai_errors.ClientError(
-        403, {"error": {"code": 403, "message": MARK}}
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "make, status, detail, logged",
-    [
-        (_sdk_403, 500, EVAL_500, "평가 실행 실패: ClientError 403"),
-        (
-            lambda: httpx.ConnectError(MARK),
-            500,
-            EVAL_500,
-            "평가 실행 실패: ConnectError",
-        ),
-        (
-            lambda: IntegrityError(
-                "INSERT INTO t VALUES (?)", (MARK,), Exception(MARK)
-            ),
-            500,
-            EVAL_500,
-            "평가 실행 실패: IntegrityError",
-        ),
-        (
-            # SDK 가 JSON 이 아닌 응답 본문을 글에 넣어 올리는 ValueError
-            lambda: genai_errors.UnknownApiResponseError(
-                f"Failed to parse response as JSON. Raw response: {MARK}"
-            ),
-            400,
-            "UnknownApiResponseError",
-            "평가 실행 실패 (잘못된 요청): UnknownApiResponseError",
-        ),
-        (
-            lambda: ValueError(NO_CRITERIA),
-            400,
-            NO_CRITERIA,
-            f"평가 실행 실패 (잘못된 요청): {NO_CRITERIA}",
-        ),
-    ],
-    ids=["sdk", "transport", "db", "sdk-unparsable", "app-text"],
-)
-async def test_evaluation_route_keeps_raw_error_text_out(
-    caplog, make, status, detail, logged
-):
-    service = SimpleNamespace(run_evaluation=AsyncMock(side_effect=make()))
-
-    response = await _evaluate(service)
-
-    assert response.status_code == status, response.text
-    assert response.json() == {"detail": detail}
-    assert logged in caplog.text
-    assert MARK not in caplog.text
-    assert "Traceback" not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_evaluation_call_failure_log_hides_sdk_text(caplog):
-    service, _ = _eval_service(eval=[_sdk_403()])
-
-    with pytest.raises(genai_errors.ClientError):
-        await service._execute_evaluation("P")
-
-    assert "Gemini API 호출 실패: ClientError 403" in caplog.text
-    assert MARK not in caplog.text

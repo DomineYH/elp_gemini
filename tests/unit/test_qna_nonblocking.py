@@ -7,8 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from app.config import settings
-from app.services import eval_service, file_search_service, qna_service
-from app.services.eval_service import EvaluationService
+from app.services import file_search_service, qna_service
 from app.services.file_search_service import FileSearchService
 from app.services.lessonplan_analysis_service import LessonPlanAnalysisService
 from app.services.qna_service import QnAService
@@ -88,23 +87,6 @@ async def test_qna_ask_question_does_not_block_loop():
         )
 
     assert result["answer"] == "답변"
-    assert ticks >= 5
-
-
-@pytest.mark.asyncio
-async def test_execute_evaluation_does_not_block_loop():
-    service = EvaluationService.__new__(EvaluationService)
-    service.eval_model_name = "m"
-    service.client = Mock()
-    service.client.models.generate_content = Mock(side_effect=_slow_response)
-    service.prompt_builder = Mock()
-    service.prompt_builder.parse_evaluation_response = Mock(
-        return_value={"ok": True}
-    )
-
-    result, ticks = await _ticks_while(service._execute_evaluation("prompt"))
-
-    assert result == {"ok": True}
     assert ticks >= 5
 
 
@@ -235,16 +217,6 @@ def test_gemini_clients_are_created_with_timeout(monkeypatch):
         patch.object(qna_service, "PromptLoaderService"),
     ):
         QnAService(AsyncMock())
-    assert _timeout_of(client) == expected
-
-    with (
-        patch.object(eval_service.genai, "Client") as client,
-        patch.object(eval_service, "AnalysisStorageService"),
-        patch.object(eval_service, "CriteriaVectorService"),
-        patch.object(eval_service, "PromptLoaderService"),
-        patch.object(eval_service, "EvaluationPromptBuilder"),
-    ):
-        EvaluationService()
     assert _timeout_of(client) == expected
 
     monkeypatch.setattr(FileSearchService, "_client", None)

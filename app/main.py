@@ -394,7 +394,6 @@ async def health_check():
 # 라우터 등록
 from app.routers import (  # noqa: E402
     auth,
-    evaluations,
     lessonplan_analysis,
     qna,
     simulation,
@@ -432,7 +431,6 @@ async def root(request: Request):
 # 라우터 등록
 app.include_router(auth.router, tags=["인증"])
 app.include_router(qna.router)
-app.include_router(evaluations.router)
 app.include_router(lessonplan_analysis.router)
 app.include_router(views.router)
 app.include_router(admin_router)

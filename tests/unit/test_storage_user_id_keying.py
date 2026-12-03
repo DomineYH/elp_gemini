@@ -7,49 +7,7 @@ only reach its own ``{user_id}/`` subtree.
 
 from pathlib import Path
 
-from app.services.analysis_storage_service import AnalysisStorageService
 from app.services.report_storage_service import ReportStorageService
-
-# ── AnalysisStorageService ───────────────────────────────────────────
-
-
-def test_analysis_saved_under_user_id_subdir(tmp_path):
-    svc = AnalysisStorageService(base_dir=str(tmp_path))
-    res = svc.save_analysis(
-        user_id=10,
-        lessonplan_filename="lesson.pdf",
-        analysis_content="content",
-    )
-    assert Path(res["file_path"]).parent == tmp_path / "10"
-
-
-def test_analysis_list_scoped_to_user(tmp_path):
-    svc = AnalysisStorageService(base_dir=str(tmp_path))
-    svc.save_analysis(
-        user_id=1, lessonplan_filename="a.pdf", analysis_content="c1"
-    )
-    svc.save_analysis(
-        user_id=2, lessonplan_filename="b.pdf", analysis_content="c2"
-    )
-    assert len(svc.list_analyses(user_id=1)) == 1
-    assert len(svc.list_analyses(user_id=2)) == 1
-    assert svc.list_analyses(user_id=1)[0]["lessonplan_filename"] == "a"
-
-
-def test_analysis_get_and_delete(tmp_path):
-    svc = AnalysisStorageService(base_dir=str(tmp_path))
-    svc.save_analysis(
-        user_id=5, lessonplan_filename="x.pdf", analysis_content="hello"
-    )
-    assert svc.get_analysis(user_id=5, lessonplan_filename="x.pdf") is not None
-    assert svc.delete_analysis(user_id=5, lessonplan_filename="x.pdf") is True
-    assert svc.get_analysis(user_id=5, lessonplan_filename="x.pdf") is None
-
-
-def test_analysis_list_empty_for_missing_user(tmp_path):
-    svc = AnalysisStorageService(base_dir=str(tmp_path))
-    assert svc.list_analyses(user_id=999) == []
-
 
 # ── ReportStorageService ─────────────────────────────────────────────
 
