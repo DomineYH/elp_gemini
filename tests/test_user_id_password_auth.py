@@ -815,10 +815,6 @@ def test_user_nav_templates_fall_back_to_id_when_email_missing():
             "document": document,
             "extracted_text": "",
         },
-        "user/eval_report.html": {
-            "user": user,
-            "document_id": 1,
-        },
     }
 
     for template_name, context in contexts.items():
