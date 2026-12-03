@@ -354,9 +354,34 @@ def _assert_rejected(response, fake, caplog):
     ]
 
 
+OWNED_DOC = "documents/x"
+
+
+@pytest.fixture
+def asked():
+    """ask_question 까지 간 횟수. 라우터의 색인 검사에서 끝나면 0 이다.
+
+    두 검사의 응답이 같아서, 세션을 찾아 서비스까지 갔는지는 이것으로만 보인다.
+    """
+    from app.services.qna_service import QnAService
+
+    with patch.object(
+        QnAService,
+        "ask_question",
+        autospec=True,
+        side_effect=QnAService.ask_question,
+    ) as spy:
+        yield spy
+
+
 async def _seed_owned_session(factory, user):
     async with factory() as db:
-        chat = ChatSession(user_id=user.id, title="old", user_type="미지정")
+        chat = ChatSession(
+            user_id=user.id,
+            title="old",
+            user_type="미지정",
+            document_id=OWNED_DOC,
+        )
         db.add(chat)
         await db.flush()
         db.add_all(
@@ -393,15 +418,16 @@ async def test_document_ask_rejects_missing_upload(qna_db, qna_post, caplog):
 
 @pytest.mark.asyncio
 async def test_owned_session_ask_rejects_missing_upload(
-    qna_db, qna_post, caplog
+    qna_db, qna_post, caplog, asked
 ):
     factory, user, _ = qna_db
-    sid = await _seed_owned_session(factory, user)
+    await _seed_owned_session(factory, user)
     before = await _snapshot(factory)
 
-    response, fake = await qna_post(f"/api/qna/sessions/{sid}/ask")
+    response, fake = await qna_post(f"/api/qna/{OWNED_DOC}")
 
     _assert_rejected(response, fake, caplog)
+    assert asked.await_count == 1
     assert await _snapshot(factory) == before
 
 
@@ -409,7 +435,7 @@ async def test_owned_session_ask_rejects_missing_upload(
 @pytest.mark.parametrize("document_id", [None, ""], ids=["None", "빈 문자열"])
 @pytest.mark.parametrize("route", ["document", "session"])
 async def test_qna_rejects_latest_unindexed_upload(
-    qna_db, qna_post, caplog, document_id, route
+    qna_db, qna_post, caplog, asked, document_id, route
 ):
     factory, user, other = qna_db
     same_time = datetime(2026, 11, 26, 9, 0, 0)
@@ -448,17 +474,16 @@ async def test_qna_rejects_latest_unindexed_upload(
             ]
         )
         await db.commit()
-    path = "/api/qna/documents/x"
     if route == "session":
-        path = (
-            f"/api/qna/sessions/{await _seed_owned_session(factory, user)}/ask"
-        )
+        await _seed_owned_session(factory, user)
     before = await _snapshot(factory)
     uploads_before = len(await _qna_rows(factory, LessonPlanUpload))
 
-    response, fake = await qna_post(path)
+    response, fake = await qna_post(f"/api/qna/{OWNED_DOC}")
 
     _assert_rejected(response, fake, caplog)
+    # 세션이 있으면 서비스의 검사에서, 없으면 라우터의 검사에서 거부된다
+    assert asked.await_count == (1 if route == "session" else 0)
     assert await _snapshot(factory) == before
     assert len(await _qna_rows(factory, LessonPlanUpload)) == uploads_before
 
@@ -497,11 +522,12 @@ async def test_indexed_upload_keeps_qna_search(qna_db, qna_post):
     assert (chat.upload_id, chat.title) == (upload_id, "plan.pdf")
     assert chat.document_id == "someone-elses-document"
 
-    # 평가 질문: 1패스 사용자 스토어, 2패스 활성 필터 rubric
+    # 같은 세션의 둘째 질문(평가): 1패스 사용자 스토어, 2패스 활성 필터 rubric
     response, fake = await qna_post(
-        f"/api/qna/sessions/{chat.id}/ask", question="이 수업을 평가해줘"
+        "/api/qna/someone-elses-document", question="이 수업을 평가해줘"
     )
     assert response.status_code == 200, response.text
+    assert response.json()["session_id"] == chat.id
     pass1, final = fake.configs
     assert _store_names(pass1) == [[fake.user_store]]
     assert [

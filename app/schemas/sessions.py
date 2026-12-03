@@ -11,27 +11,6 @@ from pydantic import BaseModel, Field, field_serializer
 from app.utils.timestamps import utc_iso
 
 
-class CreateSessionRequest(BaseModel):
-    """세션 생성 요청"""
-
-    lessonplan_filename: str = Field(
-        ..., min_length=1, description="지도안 파일명"
-    )
-
-
-class CreateSessionResponse(BaseModel):
-    """세션 생성 응답"""
-
-    session_id: int = Field(..., description="생성된 세션 ID")
-    user_id: int = Field(..., description="사용자 ID")
-    lessonplan_filename: str = Field(..., description="지도안 파일명")
-    created_at: datetime = Field(..., description="생성 시간")
-
-    @field_serializer("created_at")
-    def _ser_utc(self, value: datetime | None) -> str | None:
-        return utc_iso(value)
-
-
 class AskQuestionRequest(BaseModel):
     """질문 요청"""
 

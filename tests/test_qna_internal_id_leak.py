@@ -426,9 +426,8 @@ async def test_history_returns_sources_without_raw_citations(qna_client):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["sessions/{sid}/ask", "doc-1"])
-async def test_post_endpoints_return_sources(qna_client, path):
-    client, session_id = qna_client
+async def test_post_endpoint_returns_sources(qna_client):
+    client, _ = qna_client
     service_result = {
         "question": "q",
         "answer": "a",
@@ -441,7 +440,7 @@ async def test_post_endpoints_return_sources(qna_client, path):
         new=AsyncMock(return_value=service_result),
     ):
         response = await client.post(
-            f"/api/qna/{path.format(sid=session_id)}",
+            "/api/qna/doc-1",
             json={"question": "q"},
         )
     assert response.status_code == 200, response.text

@@ -5,22 +5,11 @@ from datetime import datetime
 from app.schemas.analysis_reports import AnalysisReportItem
 from app.schemas.sessions import (
     ChatMessageResponse,
-    CreateSessionResponse,
     UserSessionItem,
 )
 
 NAIVE = datetime(2026, 10, 21, 10, 36, 54)
 EXPECTED = "2026-10-21T10:36:54+00:00"
-
-
-def test_create_session_response_has_utc_offset():
-    item = CreateSessionResponse(
-        session_id=1,
-        user_id=1,
-        lessonplan_filename="lp.pdf",
-        created_at=NAIVE,
-    )
-    assert item.model_dump(mode="json")["created_at"] == EXPECTED
 
 
 def test_chat_message_response_has_utc_offset():
