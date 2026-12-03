@@ -174,6 +174,18 @@ async def qna(monkeypatch):
             (await db.get(Criteria, cid)).status = status
             await db.commit()
 
+    async def update_criteria(cid, **values):
+        async with maker() as db:
+            row = await db.get(Criteria, cid)
+            for key, value in values.items():
+                setattr(row, key, value)
+            await db.commit()
+
+    async def delete_criteria(cid):
+        async with maker() as db:
+            await db.delete(await db.get(Criteria, cid))
+            await db.commit()
+
     async def set_sync_state(value):
         async with maker() as db:
             await AppStateRepository(db=db).set(KEY_SYNC_STATE, value)
@@ -225,6 +237,8 @@ async def qna(monkeypatch):
         fake=fake,
         add_criteria=add_criteria,
         set_status=set_status,
+        update_criteria=update_criteria,
+        delete_criteria=delete_criteria,
         set_sync_state=set_sync_state,
         active_filter=active_filter,
     )
@@ -438,5 +452,46 @@ async def test_criterion_archived_during_pass2_is_still_named(qna):
     assert result["sources"] == [C1, PLAN_TITLE]
     assert _saved_criteria(saved) == (
         [{"id": cid, "title": C1, "type": "criteria"}],
+        [cid],
+    )
+
+
+async def test_criterion_deleted_during_pass2_does_not_name_another(qna):
+    cid = await qna.add_criteria(C1)
+    await qna.add_criteria(C2)
+    qna.fake.final = _response("답변", ["1_.pdf"])
+    # 2패스가 찾은 기준이 응답 전에 삭제돼도 남은 다른 기준을 출처로 내지 않는다
+    qna.fake.on_final = _during_pass2(lambda: qna.delete_criteria(cid))
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert result["sources"] == [C1, PLAN_TITLE]
+    assert _saved_criteria(saved) == (
+        [{"id": cid, "title": C1, "type": "criteria"}],
+        [cid],
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"display_alias": "바뀐 별칭"},
+        {"title": "3_새이름.pdf", "display_alias": None},
+    ],
+    ids=["alias", "title"],
+)
+async def test_criterion_renamed_during_pass2_keeps_snapshot_name(qna, changes):
+    cid = await qna.add_criteria(C1, alias="초등 정보 교육과정")
+    await qna.add_criteria(C2)
+    qna.fake.final = _response("답변", ["1_.pdf"])
+    qna.fake.on_final = _during_pass2(
+        lambda: qna.update_criteria(cid, **changes)
+    )
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert result["sources"] == ["초등 정보 교육과정", PLAN_TITLE]
+    assert _saved_criteria(saved) == (
+        [{"id": cid, "title": "초등 정보 교육과정", "type": "criteria"}],
         [cid],
     )

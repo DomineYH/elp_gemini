@@ -342,6 +342,10 @@ async def test_qna_evaluation_filters_rubric_store_by_active_stable_id():
             new=AsyncMock(return_value=None),
         ),
         patch(
+            "app.services.criteria_context_service.criteria_candidates",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch(
             "app.services.criteria_vector_service."
             "CriteriaVectorService.active_stable_id_filter",
             new=AsyncMock(return_value='stable_id="01HACTIVE"'),

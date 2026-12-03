@@ -231,6 +231,7 @@ class QnAService:
             # 평가기준 동기화 상태 확인 (#469). 사전 검색은 하지 않는다 (#527)
             from app.repositories.app_state_repository import AppStateRepository
             from app.services.criteria_context_service import (
+                criteria_candidates,
                 criteria_for_chunk_titles,
                 criteria_sync_notice,
             )
@@ -256,6 +257,7 @@ class QnAService:
             is_evaluation = question_analysis["question_type"] == "evaluation"
 
             active_rubric_filter = None
+            rubric_candidates = []
             if is_evaluation and not criteria_notice:
                 from app.services.criteria_vector_service import (
                     CriteriaVectorService,
@@ -281,6 +283,14 @@ class QnAService:
                     await _mark_criteria_filter_needs_resync(app_state_repo, e)
                 if not criteria_notice and not active_rubric_filter:
                     criteria_notice = "활성 평가기준이 없습니다."
+                if active_rubric_filter:
+                    # 출처 후보는 2패스 전에 읽어 둔다: 응답 뒤 삭제·이름 변경이 출처를 바꾸지 않게 (#527)
+                    rubric_candidates = await criteria_candidates(
+                        self.db,
+                        CriteriaVectorService.stable_ids_in_filter(
+                            active_rubric_filter
+                        ),
+                    )
 
             logger.info(
                 f"질문 분석 완료\n"
@@ -486,12 +496,8 @@ class QnAService:
                 # 평가기준 도구만 준 호출의 청크만 평가기준 것이다.
                 # 이중 도구 폴백의 청크는 어느 스토어 것인지 가를 수 없다 (#527)
                 if lesson_text and pass2_titles:
-                    criteria_metadata = await criteria_for_chunk_titles(
-                        self.db,
-                        pass2_titles,
-                        CriteriaVectorService.stable_ids_in_filter(
-                            active_rubric_filter
-                        ),
+                    criteria_metadata = criteria_for_chunk_titles(
+                        rubric_candidates, pass2_titles
                     )
             # 1패스 청크는 뒤에 붙인다: 앞에 넣으면 grounding_supports
             # 의 chunk 인덱스가 어긋난다
