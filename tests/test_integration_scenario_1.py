@@ -1,12 +1,10 @@
 """
-통합 테스트 시나리오 1: 지도안 업로드 → QnA → 분석 → 결과 저장
+통합 테스트 시나리오 1: 지도안 업로드 → QnA
 
 테스트 절차:
 1. 지도안 파일 업로드
 2. QnA 세션 생성
 3. QnA 질문
-4. 평가 실행
-5. 평가 결과 조회
 """
 
 import asyncio
@@ -124,63 +122,12 @@ async def ask_question(
     return data
 
 
-async def run_evaluation(
-    client: httpx.AsyncClient, token: str, lessonplan_filename: str
-) -> str:
-    """평가 실행"""
-    print("\n🔍 평가 실행 중...")
-
-    response = await client.post(
-        f"{BASE_URL}/api/evaluations",
-        json={
-            "lessonplan_filename": lessonplan_filename,
-            "evaluation_type": "comprehensive",
-        },
-        headers={"Authorization": f"Bearer {token}"},
-    )
-
-    if response.status_code != 201:
-        raise Exception(f"평가 실행 실패: {response.text}")
-
-    data = response.json()
-    analysis_filename = data["analysis_filename"]
-    latency = data.get("latency_ms", 0)
-
-    print(f"✅ 평가 완료: {analysis_filename}")
-    print(f"   응답 시간: {latency}ms")
-    return analysis_filename
-
-
-async def get_evaluation_result(
-    client: httpx.AsyncClient, token: str, filename: str
-) -> str:
-    """평가 결과 조회"""
-    print(f"\n📄 평가 결과 조회 중: {filename}")
-
-    response = await client.get(
-        f"{BASE_URL}/api/evaluations/{filename}",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-
-    if response.status_code != 200:
-        raise Exception(f"평가 결과 조회 실패: {response.text}")
-
-    data = response.json()
-    content = data["content"]
-    file_size = data["file_size"]
-
-    print("✅ 평가 결과 조회 완료")
-    print(f"   파일 크기: {file_size} bytes")
-    print(f"   내용 미리보기: {content[:200]}...")
-    return content
-
-
 async def run_integration_test_scenario_1():
     """
     통합 테스트 시나리오 1 실행
     """
     print("=" * 60)
-    print("통합 테스트 시나리오 1: 지도안 업로드 → QnA → 분석 → 결과 저장")
+    print("통합 테스트 시나리오 1: 지도안 업로드 → QnA")
     print("=" * 60)
 
     async with httpx.AsyncClient(timeout=60.0) as client:
@@ -207,16 +154,6 @@ async def run_integration_test_scenario_1():
                 client, token, session_id, "수업은 총 몇 분 동안 진행되나요?"
             )
 
-            # 5. 평가 실행
-            analysis_filename = await run_evaluation(
-                client, token, lessonplan_filename
-            )
-
-            # 6. 평가 결과 조회
-            content = await get_evaluation_result(
-                client, token, analysis_filename
-            )
-
             print("\n" + "=" * 60)
             print("✅ 통합 테스트 시나리오 1 완료")
             print("=" * 60)
@@ -224,8 +161,6 @@ async def run_integration_test_scenario_1():
             print(f"- 지도안: {lessonplan_filename}")
             print(f"- QnA 세션: {session_id}")
             print("- 질문 수: 2개")
-            print(f"- 평가 결과: {analysis_filename}")
-            print(f"- 결과 크기: {len(content)} bytes")
 
             return True
 

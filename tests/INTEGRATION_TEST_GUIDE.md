@@ -334,7 +334,6 @@ cat tests/reports/integration_test_report_*.md
 ```bash
 # 테스트 데이터 삭제
 rm -rf data/lessonplan/testuser_*
-rm -rf data/analys/testuser_*
 
 # DB 초기화 (선택)
 rm data/app.db
