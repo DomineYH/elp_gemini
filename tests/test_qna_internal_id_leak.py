@@ -201,6 +201,11 @@ async def test_evaluation_question_hides_store_ids_and_searches_user_first():
     assert _stores(kwargs) == [[RUBRIC_STORE]]
     rubric_tool = kwargs["config"].tools[0]
     assert rubric_tool.file_search.metadata_filter == 'stable_id="01HACTIVE"'
+    # QnA 는 prompt.md 의 qna 절을 시스템 프롬프트로 쓴다 (#537)
+    service.prompt_loader.get_prompt.assert_called_once_with("qna")
+    assert kwargs["config"].system_instruction == (
+        PromptLoaderService().get_prompt("qna")
+    )
 
     _assert_no_leak(result["answer"])
     assert "평가 계획을 보완해야 합니다" in result["answer"]
