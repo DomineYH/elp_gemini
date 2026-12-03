@@ -130,6 +130,54 @@ def _close_dangling_bold(text: str) -> str:
     )
 
 
+_REFS_TITLE = re.compile(r"###[^\n]*File Search 참고 문서\s*$")
+_REFS_END = re.compile(r"\s{0,3}#")
+# 목록 항목 안 펜스는 깊이만큼 들여쓰고, 백틱 펜스의 여는 줄 나머지에는 백틱이 없다 (#535)
+_FENCE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})")
+
+
+def _replace_refs_sections(report: str, marker: str) -> str:
+    """모델이 쓴 참고 문서 절을 빼고 marker 줄을 넣는다 (#535).
+
+    절은 살균한 모양이 '### … File Search 참고 문서' 인 줄부터 다음 '#' 줄
+    앞까지다. 첫 절은 제목 줄을 남기고 그 아래에 marker 를 두며, 뒤의 절은
+    지운다. 절이 없으면 끝에 붙인다. 그 밖의 줄은 한 글자도 바꾸지 않는다.
+    절 밖의 코드 펜스 안 줄은 제목으로 보지 않는다.
+    """
+    from app.utils.text_sanitizer import strip_emojis
+
+    out: list[str] = []
+    placed = skipping = False
+    fence = ""  # 절 밖에서 열린 코드 펜스 안의 제목 모양 줄은 본문이다 (#535)
+    for line in report.split("\n"):
+        clean = strip_emojis(line)
+        if fence:
+            if re.fullmatch(rf"\s*{fence[0]}{{{len(fence)},}}\s*", line):
+                fence = ""
+            out.append(line)
+        elif _REFS_TITLE.search(clean):
+            if not placed:
+                out += [line, marker]
+                placed = True
+            skipping = True
+        elif skipping and not _REFS_END.match(clean):
+            continue
+        else:
+            # 서버 목록과 다음 제목 사이에 빈 줄 하나를 둔다
+            if skipping and out[-1].strip():
+                out.append("")
+            skipping = False
+            out.append(line)
+            opened = _FENCE.match(line)
+            fence = opened.group(1) if opened else ""
+    report = "\n".join(out)
+    if placed:
+        return report + "\n" if skipping else report
+    if not report.endswith("\n"):
+        report += "\n"
+    return report + f"\n\n### File Search 참고 문서\n{marker}\n"
+
+
 _MD_NAME_INLINE = re.compile(r"([\\`*\[\]<>&#~!|:@])")
 
 
@@ -809,11 +857,9 @@ class LessonPlanAnalysisService:
         """
         보고서 후처리:
         0. `**분석 모델**:` 줄 제거, `**분석 일시**:` 를 서버 KST 시각으로 기입
-        1. 'Vector Search 참고 자료' 섹션이 비구조화된 긴 텍스트일 경우
-           목록으로 정리
-        2. 'File Search 참고 문서' 섹션을 서버 렌더로 교체 (인자 제공 시).
+        1. 'File Search 참고 문서' 섹션을 서버 렌더로 교체 (인자 제공 시).
            섹션이 없으면 보고서 끝에 부착.
-        3. 본문 전체에서 이모지/픽토그램 제거
+        2. 본문 전체에서 이모지/픽토그램 제거
            (LLM이 출력했더라도 일관된 텍스트 형식 유지)
 
         Args:
@@ -851,39 +897,7 @@ class LessonPlanAnalysisService:
                 flags=re.MULTILINE,
             )
 
-            # 1) "Vector Search 참고 자료" 섹션 가독성 개선
-            # 이모지 유무와 무관하게 매칭되도록 패턴에서 🔍 의존을 제거한다.
-            pattern = (
-                r"(###\s*(?:[^\n]*?)?Vector Search 참고 자료\s*\n)"
-                r"(.*?)(\n###|\Z)"
-            )
-            match = re.search(pattern, report, flags=re.DOTALL)
-
-            if match:
-                header = match.group(1)
-                content = match.group(2).strip()
-                next_section = match.group(3)
-
-                # 이미 구조화되어 있는지 확인 (목록/번호가 있으면 이미 구조화됨)
-                already_structured = re.search(
-                    r"^\s*[0-9]+\.|\s*-|\s*\*",
-                    content,
-                    re.MULTILINE,
-                )
-                if not already_structured and len(content) > 100:
-                    sentences = re.split(r"(?<=[.!?])\s+", content)
-                    sentences = [
-                        s.strip() for s in sentences if len(s.strip()) > 20
-                    ]
-                    formatted = "\n".join([f"- {s}" for s in sentences[:8]])
-                    new_section = f"{header}\n{formatted}\n{next_section}"
-                    report = (
-                        report[: match.start()]
-                        + new_section
-                        + report[match.end() :]
-                    )
-
-            # 2) "File Search 참고 문서" 섹션을 서버 렌더로 교체
+            # 1) "File Search 참고 문서" 섹션을 서버 렌더로 교체
             #    (인자 제공 시). 섹션이 없으면 보고서 끝에 부착.
             should_render_refs = (
                 criteria_aliases is not None
@@ -897,31 +911,12 @@ class LessonPlanAnalysisService:
                     criteria_aliases=criteria_aliases or [],
                     lessonplan_original_filename=(lessonplan_original_filename),
                 )
-                refs_pattern = (
-                    r"(###\s*(?:[^\n]*?)?File Search 참고 문서\s*\n)"
-                    r"(.*?)(\n###|\Z)"
-                )
-                refs_match = re.search(refs_pattern, report, flags=re.DOTALL)
-                if refs_match:
-                    header = refs_match.group(1)
-                    next_section = refs_match.group(3)
-                    new_section = f"{header}{marker}\n{next_section}"
-                    report = (
-                        report[: refs_match.start()]
-                        + new_section
-                        + report[refs_match.end() :]
-                    )
-                else:
-                    # 섹션이 누락된 경우 끝에 부착
-                    suffix = "\n\n### File Search 참고 문서\n" f"{marker}\n"
-                    if not report.endswith("\n"):
-                        report += "\n"
-                    report += suffix
+                report = _replace_refs_sections(report, marker)
 
             # 살균보다 먼저 닫아야 짝 없는 ** 가 다음 줄의 ** 와 묶이지 않는다 (#441)
             report = _close_dangling_bold(report)
 
-            # 3) 본문 이모지 제거. 블록 인용 라인은 사용자 문서
+            # 2) 본문 이모지 제거. 블록 인용 라인은 사용자 문서
             # 인용 충실성을 위해 보존한다.
             report = self._sanitize_report_lines(report)
 

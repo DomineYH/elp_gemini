@@ -407,30 +407,25 @@ class TestLessonPlanAnalysisService:
         )
         assert match.group(1) == today_kst
 
-    def test_post_process_handles_vector_search_section_without_emoji(
-        self, service
-    ):
-        """
-        '🔍 Vector Search 참고 자료' 헤더에서 이모지가 사라져도 후처리가
-        정상 동작한다.
-        (LLM이 이모지 없이 헤더를 출력해도 기존 가독성 개선 로직이
-        작동해야 한다)
-        """
-        raw = (
-            "## 종합 평가\n\n"
-            "### Vector Search 참고 자료\n"
-            "이것은 100자 이상의 비구조화된 평가기준 문장입니다. "
-            "두 번째 문장입니다 추가 길이를 위해. "
-            "세 번째 문장입니다 더 길게 만들기 위해서요.\n\n"
-            "### File Search 참고 문서\n- 문서1\n"
+    def test_post_process_leaves_vector_search_section_alone(self, service):
+        """#535: 빈 'Vector Search 참고 자료' 절 뒤의 절을 목록으로 바꾸지 않는다."""
+        sentence = "학습 목표를 수업 전에 학생과 함께 확인하는 활동을 넣습니다."
+        body = (
+            "## 5. 개선 및 보완을 위한 제안\n\n"
+            "### Vector Search 참고 자료\n\n"
+            "### 우선 실행 체크리스트\n"
+            + " ".join([sentence] * 9)
+            + "\n\n## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
         )
 
-        processed = service._post_process_report(raw)
+        processed = service._post_process_report(
+            body + "- 모델.pdf\n",
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
 
-        # 가독성 개선이 동작했다면 '- ' 로 시작하는 목록이 생성된다
-        assert "- " in processed
-        # 이모지는 어차피 없지만, 출력에도 없어야 한다
-        assert "🔍" not in processed
+        assert processed == body + "- 기준.pdf\n- 수업안.pdf\n"
 
     def test_post_process_preserves_emojis_in_blockquote_citations(
         self, service
@@ -902,6 +897,57 @@ class TestLessonPlanAnalysisService:
             f"### File Search 참고 문서\n- 기준.pdf\n- {listed}\n"
         )
 
+    def test_post_process_emoji_after_refs_title_keeps_next(self, service):
+        """#535: 제목 뒤에 이모지가 붙어도 모델 목록을 빼고 뒤 절을 남긴다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서 \U0001f4da\n"
+            "- 평가기준.pdf **\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+    def test_post_process_empty_model_refs_keeps_next(self, service):
+        """#535: 모델 목록이 비어 있어도 바로 뒤 절을 지우지 않는다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
     def test_post_process_emoji_before_refs_heading_keeps_next(self, service):
         """#528: 제목 앞 이모지와 짝 없는 ** 가 있어도 뒤 절을 남긴다."""
         raw = (
@@ -962,6 +1008,72 @@ class TestLessonPlanAnalysisService:
             "**평가기준.pdf\n"
             "### 우선 실행 체크리스트\n"
             "**수업 전 확인\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+    @pytest.mark.parametrize(
+        ("heading", "next_section"),
+        [
+            (
+                "### File Search 참고 문서 \U0001f4da",
+                "## 종합 평가\n전반적으로 학습 목표와 활동이 잘 연계되어 있습니다.\n",
+            ),
+            (
+                "### File Search 참고 문서",
+                "## 종합 평가\n전반적으로 학습 목표와 활동이 잘 연계되어 있습니다.\n",
+            ),
+            ("### File Search 참고 문서", "# 부록\n추가 자료를 적습니다.\n"),
+        ],
+    )
+    def test_post_process_refs_section_ends_at_upper_heading(
+        self, service, heading, next_section
+    ):
+        """#535: 참고 문서 절은 다음 #·## 제목에서도 끝난다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            f"{heading}\n"
+            "- 평가기준.pdf\n\n"
+            f"{next_section}"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            f"{next_section}"
+        )
+
+    def test_post_process_removes_repeated_refs_sections(self, service):
+        """#535: 참고 문서 절이 두 번 나오면 하나만 남기고 뒤 절은 그대로 둔다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- a.pdf\n"
+            "### File Search 참고 문서\n"
+            "- 평가기준.pdf **\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
             "- 학습 목표를 확인합니다.\n"
         )
 
@@ -1381,3 +1493,139 @@ class TestLessonPlanAnalysisService:
         assert "secret-internal-model" not in report
         assert "**분석 모델**" not in report
         assert "임의 항목" not in report
+
+    def test_post_process_keeps_fenced_emoji_refs_heading_example(
+        self, service
+    ):
+        """#535: 절 밖 코드 펜스 속 참고 문서 제목은 제목으로 보지 않는다."""
+        raw = (
+            "## 종합 평가\n"
+            "잘 짜인 수업입니다.\n\n"
+            "### 개선 제안의 출력 예시\n"
+            "```markdown\n"
+            "### File Search 참고 문서 \U0001f4da\n"
+            "- 예시 자료.pdf\n"
+            "```\n\n"
+            "학생에게 자료를 고른 이유를 설명하게 합니다.\n\n"
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 모델 목록.pdf\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 종합 평가\n"
+            "잘 짜인 수업입니다.\n\n"
+            "### 개선 제안의 출력 예시\n"
+            "```markdown\n"
+            "### File Search 참고 문서\n"
+            "- 예시 자료.pdf\n"
+            "```\n\n"
+            "학생에게 자료를 고른 이유를 설명하게 합니다.\n\n"
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n"
+        )
+
+    def test_post_process_keeps_fenced_heading_in_later_section(self, service):
+        """#535: 참고 문서 절 뒤 부록의 코드 예시와 문장을 남긴다."""
+        appendix = (
+            "### 부록\n"
+            "```markdown\n"
+            "### File Search 참고 문서\n"
+            "- 예시 자료.pdf\n"
+            "```\n\n"
+            "학생에게 자료를 고른 이유를 설명하게 합니다.\n"
+        )
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 모델 목록.pdf\n\n" + appendix
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n" + appendix
+        )
+
+    def test_post_process_unclosed_fence_appends_refs_at_end(self, service):
+        """#535: 닫히지 않은 펜스 뒤 제목은 보지 않고 서버 절을 끝에 붙인다."""
+        raw = (
+            "### 개선 제안\n"
+            "~~~\n"
+            "예시 코드\n\n"
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 모델 목록.pdf\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            raw + "\n\n### File Search 참고 문서\n- 기준.pdf\n- 수업안.pdf\n"
+        )
+
+    def test_post_process_keeps_indented_fence_in_list_item(self, service):
+        """#535: 목록 항목 안에 들여쓴 코드 펜스 속 제목도 제목으로 보지 않는다."""
+        appendix = (
+            "### 부록\n\n"
+            "1. **학습 자료 확인 예시**\n\n"
+            "    ```markdown\n"
+            "    ### File Search 참고 문서\n"
+            "    - 예시.pdf\n"
+            "    ```\n\n"
+            "활동 뒤 학생에게 고른 자료의 근거를 설명하게 합니다.\n"
+        )
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 모델 목록.pdf\n\n" + appendix
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n" + appendix
+        )
+
+    def test_post_process_one_line_backticks_do_not_open_fence(self, service):
+        """#535: 한 줄 안에서 닫히는 백틱 줄은 펜스가 아니다."""
+        raw = (
+            "### 개선 제안\n"
+            "```inline```\n\n"
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 모델 목록.pdf\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == raw.replace(
+            "- 모델 목록.pdf\n", "- 기준.pdf\n- 수업안.pdf\n"
+        )
