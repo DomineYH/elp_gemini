@@ -891,7 +891,7 @@ async def _analyze(env):
 
 async def _ask(env, question=_Q_EVAL):
     return await env.client.post(
-        "/api/qna/sessions/1/ask", json={"question": question}
+        "/api/qna/doc-465", json={"question": question}
     )
 
 
@@ -999,7 +999,7 @@ async def test_evaluation_active_lookup_retry(env465):
             504,
             "AI 응답이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.",
         ),
-        (_protocol, 500, "질문 처리 중 오류가 발생했습니다."),
+        (_protocol, 500, "대화 처리 중 오류가 발생했습니다."),
         # 재시도가 끝난 503·429 는 같은 상태와 Retry-After 로 안내한다 (#496)
         (_sdk(503), 503, "AI 모델이 혼잡합니다. 잠시 후 다시 시도해 주세요."),
         (
@@ -1035,7 +1035,7 @@ async def test_evaluation_active_lookup_other_5xx(env465):
     res = await _ask(env)
 
     assert res.status_code == 500, res.text
-    assert res.json()["detail"] == "질문 처리 중 오류가 발생했습니다."
+    assert res.json()["detail"] == "대화 처리 중 오류가 발생했습니다."
     assert env.fake.gens == []
     assert len(env.fake.active_calls("stores")) == 1
     assert await env.state() == ("ok", None)
