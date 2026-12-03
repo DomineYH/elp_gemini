@@ -132,7 +132,8 @@ def _close_dangling_bold(text: str) -> str:
 
 _REFS_TITLE = re.compile(r"###[^\n]*File Search 참고 문서\s*$")
 _REFS_END = re.compile(r"\s{0,3}#")
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+# 목록 항목 안 펜스는 깊이만큼 들여쓰고, 백틱 펜스의 여는 줄 나머지에는 백틱이 없다 (#535)
+_FENCE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})")
 
 
 def _replace_refs_sections(report: str, marker: str) -> str:
@@ -151,7 +152,7 @@ def _replace_refs_sections(report: str, marker: str) -> str:
     for line in report.split("\n"):
         clean = strip_emojis(line)
         if fence:
-            if re.fullmatch(rf" {{0,3}}{fence[0]}{{{len(fence)},}}\s*", line):
+            if re.fullmatch(rf"\s*{fence[0]}{{{len(fence)},}}\s*", line):
                 fence = ""
             out.append(line)
         elif _REFS_TITLE.search(clean):

@@ -1580,3 +1580,52 @@ class TestLessonPlanAnalysisService:
         assert processed == (
             raw + "\n\n### File Search 참고 문서\n- 기준.pdf\n- 수업안.pdf\n"
         )
+
+    def test_post_process_keeps_indented_fence_in_list_item(self, service):
+        """#535: 목록 항목 안에 들여쓴 코드 펜스 속 제목도 제목으로 보지 않는다."""
+        appendix = (
+            "### 부록\n\n"
+            "1. **학습 자료 확인 예시**\n\n"
+            "    ```markdown\n"
+            "    ### File Search 참고 문서\n"
+            "    - 예시.pdf\n"
+            "    ```\n\n"
+            "활동 뒤 학생에게 고른 자료의 근거를 설명하게 합니다.\n"
+        )
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 모델 목록.pdf\n\n" + appendix
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n" + appendix
+        )
+
+    def test_post_process_one_line_backticks_do_not_open_fence(self, service):
+        """#535: 한 줄 안에서 닫히는 백틱 줄은 펜스가 아니다."""
+        raw = (
+            "### 개선 제안\n"
+            "```inline```\n\n"
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 모델 목록.pdf\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == raw.replace(
+            "- 모델 목록.pdf\n", "- 기준.pdf\n- 수업안.pdf\n"
+        )
