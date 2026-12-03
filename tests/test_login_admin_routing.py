@@ -182,6 +182,26 @@ async def test_login_admin_page_redirects_user_session():
     assert response.headers["location"] == "/"
 
 
+# 로그인된 세션이 / 로 오면 역할에 맞는 대시보드로 보낸다 (#541)
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_admin", "location"),
+    [(True, "/admin/dashboard"), (False, "/dashboard")],
+)
+async def test_root_redirects_logged_in_session_by_role(is_admin, location):
+    cookie = _build_session_cookie(
+        {"user_id": 1, "is_admin": is_admin, "username": "someone"}
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="https://test",
+        cookies={settings.SESSION_COOKIE_NAME: cookie},
+    ) as ac:
+        response = await ac.get("/", follow_redirects=False)
+    assert response.status_code == 302
+    assert response.headers["location"] == location
+
+
 # T5 — 잘못된 자격증명은 관리자 폼을 401로 재렌더
 @pytest.mark.asyncio
 async def test_admin_login_invalid_credentials_renders_admin_form():
