@@ -897,6 +897,57 @@ class TestLessonPlanAnalysisService:
             f"### File Search 참고 문서\n- 기준.pdf\n- {listed}\n"
         )
 
+    def test_post_process_emoji_after_refs_title_keeps_next(self, service):
+        """#535: 제목 뒤에 이모지가 붙어도 모델 목록을 빼고 뒤 절을 남긴다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서 \U0001f4da\n"
+            "- 평가기준.pdf **\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+    def test_post_process_empty_model_refs_keeps_next(self, service):
+        """#535: 모델 목록이 비어 있어도 바로 뒤 절을 지우지 않는다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
     def test_post_process_emoji_before_refs_heading_keeps_next(self, service):
         """#528: 제목 앞 이모지와 짝 없는 ** 가 있어도 뒤 절을 남긴다."""
         raw = (
@@ -957,6 +1008,72 @@ class TestLessonPlanAnalysisService:
             "**평가기준.pdf\n"
             "### 우선 실행 체크리스트\n"
             "**수업 전 확인\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+    @pytest.mark.parametrize(
+        ("heading", "next_section"),
+        [
+            (
+                "### File Search 참고 문서 \U0001f4da",
+                "## 종합 평가\n전반적으로 학습 목표와 활동이 잘 연계되어 있습니다.\n",
+            ),
+            (
+                "### File Search 참고 문서",
+                "## 종합 평가\n전반적으로 학습 목표와 활동이 잘 연계되어 있습니다.\n",
+            ),
+            ("### File Search 참고 문서", "# 부록\n추가 자료를 적습니다.\n"),
+        ],
+    )
+    def test_post_process_refs_section_ends_at_upper_heading(
+        self, service, heading, next_section
+    ):
+        """#535: 참고 문서 절은 다음 #·## 제목에서도 끝난다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            f"{heading}\n"
+            "- 평가기준.pdf\n\n"
+            f"{next_section}"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            f"{next_section}"
+        )
+
+    def test_post_process_removes_repeated_refs_sections(self, service):
+        """#535: 참고 문서 절이 두 번 나오면 하나만 남기고 뒤 절은 그대로 둔다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- a.pdf\n"
+            "### File Search 참고 문서\n"
+            "- 평가기준.pdf **\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
             "- 학습 목표를 확인합니다.\n"
         )
 

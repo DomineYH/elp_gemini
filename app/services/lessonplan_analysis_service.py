@@ -130,6 +130,44 @@ def _close_dangling_bold(text: str) -> str:
     )
 
 
+_REFS_TITLE = re.compile(r"###[^\n]*File Search 참고 문서\s*$")
+_REFS_END = re.compile(r"\s{0,3}#")
+
+
+def _replace_refs_sections(report: str, marker: str) -> str:
+    """모델이 쓴 참고 문서 절을 빼고 marker 줄을 넣는다 (#535).
+
+    절은 살균한 모양이 '### … File Search 참고 문서' 인 줄부터 다음 '#' 줄
+    앞까지다. 첫 절은 제목 줄을 남기고 그 아래에 marker 를 두며, 뒤의 절은
+    지운다. 절이 없으면 끝에 붙인다. 그 밖의 줄은 한 글자도 바꾸지 않는다.
+    """
+    from app.utils.text_sanitizer import strip_emojis
+
+    out: list[str] = []
+    placed = skipping = False
+    for line in report.split("\n"):
+        clean = strip_emojis(line)
+        if _REFS_TITLE.search(clean):
+            if not placed:
+                out += [line, marker]
+                placed = True
+            skipping = True
+        elif skipping and not _REFS_END.match(clean):
+            continue
+        else:
+            # 서버 목록과 다음 제목 사이에 빈 줄 하나를 둔다
+            if skipping and out[-1].strip():
+                out.append("")
+            skipping = False
+            out.append(line)
+    report = "\n".join(out)
+    if placed:
+        return report + "\n" if skipping else report
+    if not report.endswith("\n"):
+        report += "\n"
+    return report + f"\n\n### File Search 참고 문서\n{marker}\n"
+
+
 _MD_NAME_INLINE = re.compile(r"([\\`*\[\]<>&#~!|:@])")
 
 
@@ -863,26 +901,7 @@ class LessonPlanAnalysisService:
                     criteria_aliases=criteria_aliases or [],
                     lessonplan_original_filename=(lessonplan_original_filename),
                 )
-                refs_pattern = (
-                    r"(###\s*(?:[^\n]*?)?File Search 참고 문서\s*\n)"
-                    r"(.*?)(\n###|\Z)"
-                )
-                refs_match = re.search(refs_pattern, report, flags=re.DOTALL)
-                if refs_match:
-                    header = refs_match.group(1)
-                    next_section = refs_match.group(3)
-                    new_section = f"{header}{marker}\n{next_section}"
-                    report = (
-                        report[: refs_match.start()]
-                        + new_section
-                        + report[refs_match.end() :]
-                    )
-                else:
-                    # 섹션이 누락된 경우 끝에 부착
-                    suffix = "\n\n### File Search 참고 문서\n" f"{marker}\n"
-                    if not report.endswith("\n"):
-                        report += "\n"
-                    report += suffix
+                report = _replace_refs_sections(report, marker)
 
             # 살균보다 먼저 닫아야 짝 없는 ** 가 다음 줄의 ** 와 묶이지 않는다 (#441)
             report = _close_dangling_bold(report)
