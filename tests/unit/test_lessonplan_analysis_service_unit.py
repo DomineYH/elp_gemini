@@ -868,20 +868,38 @@ class TestLessonPlanAnalysisService:
             "보존할 문장\n"
         )
 
-    def test_post_process_marker_in_model_output_falls_back(self, service):
-        """#528: 표식 글자가 본문에 있으면 기존처럼 살균 전에 목록을 넣는다."""
+    @pytest.mark.parametrize(
+        ("body_line", "lessonplan", "listed"),
+        [
+            # 살균이 본문에 옛 표식 글자를 만든다 (532r4 #1)
+            ("@@FILE-\U0001f4daSEARCH-REFS@@", "수업안.pdf", "수업안.pdf"),
+            # 본문에 옛 표식 글자 그대로, 이모지 지도안 이름 (532r4 #1)
+            (
+                "@@FILE-SEARCH-REFS@@",
+                "\U0001f4da 자료  \u2705.pdf",
+                "\U0001f4da 자료  \u2705.pdf",
+            ),
+        ],
+    )
+    def test_post_process_marker_like_body_keeps_list_in_section(
+        self, service, body_line, lessonplan, listed
+    ):
+        """#528: 본문의 표식 비슷한 글자와 무관하게 목록은 참고 문서 절에 들어간다."""
         raw = (
-            "## 종합 평가\n@@FILE-SEARCH-REFS@@\n\n"
-            "### File Search 참고 문서\n- 모델이 쓴 줄\n"
+            f"## 종합 평가\n{body_line}\n\n"
+            "### File Search 참고 문서\n- 모델.pdf\n"
         )
 
         processed = service._post_process_report(
-            raw, criteria_aliases=["기준.pdf"]
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename=lessonplan,
         )
 
+        # 본문 줄은 25dd7f3 처럼 살균만 된다
         assert processed == (
             "## 종합 평가\n@@FILE-SEARCH-REFS@@\n\n"
-            "### File Search 참고 문서\n- 기준.pdf\n"
+            f"### File Search 참고 문서\n- 기준.pdf\n- {listed}\n"
         )
 
     def test_post_process_emoji_before_refs_heading_keeps_next(self, service):
@@ -1003,6 +1021,30 @@ class TestLessonPlanAnalysisService:
 
         processed = service._post_process_report(raw, criteria_aliases=[])
 
+        assert processed == raw
+
+    def test_post_process_failure_after_marker_never_returns_marker(
+        self, service, monkeypatch
+    ):
+        """#528: 표식을 넣은 뒤 살균이 실패해도 반환값에 표식이 없다."""
+        original = service._sanitize_report_lines
+        calls = []
+
+        def fail_first(report):
+            calls.append(report)
+            if len(calls) == 1:
+                raise RuntimeError("sanitize failed")
+            return original(report)
+
+        monkeypatch.setattr(service, "_sanitize_report_lines", fail_first)
+        raw = "## 종합 평가\n\n### File Search 참고 문서\n- 모델 목록\n"
+
+        processed = service._post_process_report(
+            raw, criteria_aliases=["기준.pdf"]
+        )
+
+        assert "@@FILE-SEARCH-REFS" in calls[0]
+        assert "@@" not in processed
         assert processed == raw
 
     def test_post_process_renders_placeholder_without_names(self, service):

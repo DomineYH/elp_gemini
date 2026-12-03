@@ -9,6 +9,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
+from uuid import uuid4
 
 import httpx
 from google import genai
@@ -128,9 +129,6 @@ def _close_dangling_bold(text: str) -> str:
         for part in parts
     )
 
-
-# 살균이 바꾸지 않는 ASCII 줄. 모델 출력에 있으면 쓰지 않는다 (#528)
-_REFS_MARKER = "@@FILE-SEARCH-REFS@@"
 
 _MD_NAME_INLINE = re.compile(r"([\\`*\[\]<>&#~!|:@])")
 
@@ -892,14 +890,13 @@ class LessonPlanAnalysisService:
                 or lessonplan_original_filename is not None
             )
             unmarked = report
-            # 이름은 살균하지 않도록 표식 줄로 두고 살균 뒤에 넣는다 (#528)
-            marked = should_render_refs and _REFS_MARKER not in report
+            # 이름은 살균하지 않도록 호출마다 새 표식 줄로 두고 살균 뒤에 넣는다 (#528)
+            marker = f"@@FILE-SEARCH-REFS-{uuid4().hex}@@"
             if should_render_refs:
                 body = self._render_file_search_references_section(
                     criteria_aliases=criteria_aliases or [],
                     lessonplan_original_filename=(lessonplan_original_filename),
                 )
-                section_body = _REFS_MARKER if marked else body
                 refs_pattern = (
                     r"(###\s*(?:[^\n]*?)?File Search 참고 문서\s*\n)"
                     r"(.*?)(\n###|\Z)"
@@ -908,7 +905,7 @@ class LessonPlanAnalysisService:
                 if refs_match:
                     header = refs_match.group(1)
                     next_section = refs_match.group(3)
-                    new_section = f"{header}{section_body}\n{next_section}"
+                    new_section = f"{header}{marker}\n{next_section}"
                     report = (
                         report[: refs_match.start()]
                         + new_section
@@ -916,9 +913,7 @@ class LessonPlanAnalysisService:
                     )
                 else:
                     # 섹션이 누락된 경우 끝에 부착
-                    suffix = (
-                        "\n\n### File Search 참고 문서\n" f"{section_body}\n"
-                    )
+                    suffix = "\n\n### File Search 참고 문서\n" f"{marker}\n"
                     if not report.endswith("\n"):
                         report += "\n"
                     report += suffix
@@ -930,8 +925,8 @@ class LessonPlanAnalysisService:
             # 인용 충실성을 위해 보존한다.
             report = self._sanitize_report_lines(report)
 
-            if marked:
-                report = report.replace(_REFS_MARKER, body, 1)
+            if should_render_refs:
+                report = report.replace(marker, body, 1)
 
             return report
 
