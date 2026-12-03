@@ -129,6 +129,24 @@ def _close_dangling_bold(text: str) -> str:
     )
 
 
+_MD_NAME_INLINE = re.compile(r"([\\`*\[\]<>&#~!|:@])")
+
+
+def _escape_markdown_name(name: str) -> str:
+    """참고 문서 목록에 넣을 이름을 Markdown 일반 글자로 만든다 (#528)."""
+    body = name.lstrip(" \t")
+    lead = name[: len(name) - len(body)]
+    body = _MD_NAME_INLINE.sub(r"\\\1", body)
+    # 글자·숫자 바로 뒤의 _ 는 강조를 열 수 없으므로 둔다
+    body = re.sub(r"(?<![^\W_])_", r"\\_", body)
+    body = re.sub(r"^(\d+)([.)])(?=[ \t]|$)", r"\1\\\2", body)  # 번호 목록
+    body = re.sub(r"^([-+=])", r"\\\1", body)  # 목록, setext 밑줄
+    # GFM 자동 링크는 낱말 중간의 www. 에서도 걸린다
+    body = re.sub(r"(?i)(www)\.", r"\1\\.", body)
+    # 앞 공백 4칸은 코드 블록이 되므로 문자 참조로 적는다
+    return "".join(f"&#{ord(c)};" for c in lead) + body
+
+
 async def _mark_criteria_filter_needs_resync(
     db: AsyncSession, exc: Exception
 ) -> None:
@@ -792,10 +810,10 @@ class LessonPlanAnalysisService:
         0. `**분석 모델**:` 줄 제거, `**분석 일시**:` 를 서버 KST 시각으로 기입
         1. 'Vector Search 참고 자료' 섹션이 비구조화된 긴 텍스트일 경우
            목록으로 정리
-        2. 'File Search 참고 문서' 섹션을 서버 렌더로 교체 (인자 제공 시).
-           섹션이 없으면 보고서 끝에 부착.
-        3. 본문 전체에서 이모지/픽토그램 제거
+        2. 본문 전체에서 이모지/픽토그램 제거
            (LLM이 출력했더라도 일관된 텍스트 형식 유지)
+        3. 'File Search 참고 문서' 섹션을 서버 렌더로 교체 (인자 제공 시).
+           섹션이 없으면 보고서 끝에 부착.
 
         Args:
             report: 원본 Markdown 보고서
@@ -863,8 +881,16 @@ class LessonPlanAnalysisService:
                         + report[match.end() :]
                     )
 
-            # 2) "File Search 참고 문서" 섹션을 서버 렌더로 교체
+            # 살균보다 먼저 닫아야 짝 없는 ** 가 다음 줄의 ** 와 묶이지 않는다 (#441)
+            report = _close_dangling_bold(report)
+
+            # 2) 본문 이모지 제거. 블록 인용 라인은 사용자 문서
+            # 인용 충실성을 위해 보존한다.
+            report = self._sanitize_report_lines(report)
+
+            # 3) "File Search 참고 문서" 섹션을 서버 렌더로 교체
             #    (인자 제공 시). 섹션이 없으면 보고서 끝에 부착.
+            # 이름은 서버가 만든 글이라 살균 뒤에 붙인다 (#528)
             should_render_refs = (
                 criteria_aliases is not None
                 or lessonplan_original_filename is not None
@@ -894,13 +920,6 @@ class LessonPlanAnalysisService:
                     if not report.endswith("\n"):
                         report += "\n"
                     report += suffix
-
-            # 살균보다 먼저 닫아야 짝 없는 ** 가 다음 줄의 ** 와 묶이지 않는다 (#441)
-            report = _close_dangling_bold(report)
-
-            # 3) 본문 이모지 제거. 블록 인용 라인은 사용자 문서
-            # 인용 충실성을 위해 보존한다.
-            report = self._sanitize_report_lines(report)
 
             return report
 
@@ -1079,7 +1098,7 @@ class LessonPlanAnalysisService:
             items.append(lessonplan_original_filename)
         if not items:
             return "(표시할 항목이 없습니다)"
-        return "\n".join(f"- {item}" for item in items)
+        return "\n".join(f"- {_escape_markdown_name(item)}" for item in items)
 
     def _extract_citations(self, response) -> Optional[dict]:
         """

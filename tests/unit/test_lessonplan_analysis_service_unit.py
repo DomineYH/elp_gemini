@@ -800,6 +800,75 @@ class TestLessonPlanAnalysisService:
         # 부착되어도 이전 본문은 보존
         assert "## 종합 평가" in processed
 
+    def test_post_process_keeps_reference_names_unsanitized(self, service):
+        """#528: 참고 문서 이름은 살균을 거치지 않고, 본문 살균은 그대로다."""
+        name = "\U0001f4da 자료  ✅.pdf"  # 이모지와 공백 2칸
+        raw = "## 종합 \U0001f4da 평가\n\n본문  두 칸\n"
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["a  b"],
+            lessonplan_original_filename=name,
+        )
+
+        assert processed.endswith(
+            f"### File Search 참고 문서\n- a  b\n- {name}\n"
+        )
+        assert processed.startswith("## 종합 평가\n\n본문 두 칸\n")
+
+    def test_post_process_replaces_decorated_section_and_keeps_next(
+        self, service
+    ):
+        """#528: 살균 뒤에 교체해도 이모지 붙은 절 제목을 찾고 뒤 절을 남긴다."""
+        raw = (
+            "## 종합 평가\n\n"
+            "### \U0001f4da File Search 참고 문서\n"
+            "- 모델이 쓴 줄\n\n"
+            "### 다음 절\n끝\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=[],
+            lessonplan_original_filename="[x] 수업안.pdf",
+        )
+
+        assert processed == (
+            "## 종합 평가\n\n"
+            "### File Search 참고 문서\n"
+            "- \\[x\\] 수업안.pdf\n\n"
+            "### 다음 절\n끝\n"
+        )
+
+    def test_post_process_renders_placeholder_without_names(self, service):
+        """이름이 하나도 없으면 지금처럼 자리표시 문구를 적는다."""
+        processed = service._post_process_report("## a\n", criteria_aliases=[])
+
+        assert processed.endswith(
+            "### File Search 참고 문서\n(표시할 항목이 없습니다)\n"
+        )
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "1_초등정보교육과정.pdf",
+            "수업안.pdf",
+            "정보 교육과정 평가기준",
+            "1.평가기준.pdf",
+            "지도안_(최종).pdf",
+        ],
+    )
+    def test_render_file_search_references_keeps_ordinary_names(
+        self, service, name
+    ):
+        """#528: 평범한 이름에는 역슬래시가 붙지 않는다."""
+        assert (
+            service._render_file_search_references_section(
+                criteria_aliases=[name], lessonplan_original_filename=None
+            )
+            == f"- {name}"
+        )
+
     def test_post_process_keeps_legacy_signature(self, service):
         """기존 호출 형태(인자 미제공)는 그대로 작동하여 회귀가 없다."""
         raw = (
