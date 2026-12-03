@@ -132,6 +132,7 @@ def _close_dangling_bold(text: str) -> str:
 
 _REFS_TITLE = re.compile(r"###[^\n]*File Search 참고 문서\s*$")
 _REFS_END = re.compile(r"\s{0,3}#")
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 
 
 def _replace_refs_sections(report: str, marker: str) -> str:
@@ -140,14 +141,20 @@ def _replace_refs_sections(report: str, marker: str) -> str:
     절은 살균한 모양이 '### … File Search 참고 문서' 인 줄부터 다음 '#' 줄
     앞까지다. 첫 절은 제목 줄을 남기고 그 아래에 marker 를 두며, 뒤의 절은
     지운다. 절이 없으면 끝에 붙인다. 그 밖의 줄은 한 글자도 바꾸지 않는다.
+    절 밖의 코드 펜스 안 줄은 제목으로 보지 않는다.
     """
     from app.utils.text_sanitizer import strip_emojis
 
     out: list[str] = []
     placed = skipping = False
+    fence = ""  # 절 밖에서 열린 코드 펜스 안의 제목 모양 줄은 본문이다 (#535)
     for line in report.split("\n"):
         clean = strip_emojis(line)
-        if _REFS_TITLE.search(clean):
+        if fence:
+            if re.fullmatch(rf" {{0,3}}{fence[0]}{{{len(fence)},}}\s*", line):
+                fence = ""
+            out.append(line)
+        elif _REFS_TITLE.search(clean):
             if not placed:
                 out += [line, marker]
                 placed = True
@@ -160,6 +167,8 @@ def _replace_refs_sections(report: str, marker: str) -> str:
                 out.append("")
             skipping = False
             out.append(line)
+            opened = _FENCE.match(line)
+            fence = opened.group(1) if opened else ""
     report = "\n".join(out)
     if placed:
         return report + "\n" if skipping else report

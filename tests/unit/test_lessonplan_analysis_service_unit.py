@@ -1493,3 +1493,90 @@ class TestLessonPlanAnalysisService:
         assert "secret-internal-model" not in report
         assert "**분석 모델**" not in report
         assert "임의 항목" not in report
+
+    def test_post_process_keeps_fenced_emoji_refs_heading_example(
+        self, service
+    ):
+        """#535: 절 밖 코드 펜스 속 참고 문서 제목은 제목으로 보지 않는다."""
+        raw = (
+            "## 종합 평가\n"
+            "잘 짜인 수업입니다.\n\n"
+            "### 개선 제안의 출력 예시\n"
+            "```markdown\n"
+            "### File Search 참고 문서 \U0001f4da\n"
+            "- 예시 자료.pdf\n"
+            "```\n\n"
+            "학생에게 자료를 고른 이유를 설명하게 합니다.\n\n"
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 모델 목록.pdf\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 종합 평가\n"
+            "잘 짜인 수업입니다.\n\n"
+            "### 개선 제안의 출력 예시\n"
+            "```markdown\n"
+            "### File Search 참고 문서\n"
+            "- 예시 자료.pdf\n"
+            "```\n\n"
+            "학생에게 자료를 고른 이유를 설명하게 합니다.\n\n"
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n"
+        )
+
+    def test_post_process_keeps_fenced_heading_in_later_section(self, service):
+        """#535: 참고 문서 절 뒤 부록의 코드 예시와 문장을 남긴다."""
+        appendix = (
+            "### 부록\n"
+            "```markdown\n"
+            "### File Search 참고 문서\n"
+            "- 예시 자료.pdf\n"
+            "```\n\n"
+            "학생에게 자료를 고른 이유를 설명하게 합니다.\n"
+        )
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 모델 목록.pdf\n\n" + appendix
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n" + appendix
+        )
+
+    def test_post_process_unclosed_fence_appends_refs_at_end(self, service):
+        """#535: 닫히지 않은 펜스 뒤 제목은 보지 않고 서버 절을 끝에 붙인다."""
+        raw = (
+            "### 개선 제안\n"
+            "~~~\n"
+            "예시 코드\n\n"
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 모델 목록.pdf\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            raw + "\n\n### File Search 참고 문서\n- 기준.pdf\n- 수업안.pdf\n"
+        )
