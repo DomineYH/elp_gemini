@@ -963,6 +963,70 @@ class TestLessonPlanAnalysisService:
             "- 학습 목표를 확인합니다.\n"
         )
 
+    @pytest.mark.parametrize(
+        ("heading", "next_section"),
+        [
+            (
+                "### File Search 참고 문서 \U0001f4da",
+                "## 종합 평가\n전반적으로 학습 목표와 활동이 잘 연계되어 있습니다.\n",
+            ),
+            (
+                "### File Search 참고 문서",
+                "## 종합 평가\n전반적으로 학습 목표와 활동이 잘 연계되어 있습니다.\n",
+            ),
+            ("### File Search 참고 문서", "# 부록\n추가 자료를 적습니다.\n"),
+        ],
+    )
+    def test_post_process_refs_section_ends_at_upper_heading(
+        self, service, heading, next_section
+    ):
+        """#528: 참고 문서 절은 다음 #·## 제목에서도 끝난다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            f"{heading}\n"
+            "- 평가기준.pdf\n\n"
+            f"{next_section}"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            f"{next_section}"
+        )
+
+    def test_post_process_replaces_indented_refs_heading(self, service):
+        """#528: 앞 공백 3칸까지의 제목도 제자리에서 바꾼다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "  ### File Search 참고 문서\n"
+            "- 평가기준.pdf **\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed.count("File Search 참고 문서") == 1
+        assert processed.endswith(
+            "File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
     def test_post_process_failure_never_returns_marker(
         self, service, monkeypatch
     ):

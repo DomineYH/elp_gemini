@@ -134,15 +134,16 @@ def _close_dangling_bold(text: str) -> str:
 _REFS_MARKER = "@@FILE-SEARCH-REFS@@"
 
 _REFS_TITLE = "File Search 참고 문서"
-_HEADING_LINE = re.compile(r"^###[^\n]*\n", re.MULTILINE)
-_NEXT_HEADING = re.compile(r"^###", re.MULTILINE)
+_HEADING_LINE = re.compile(r"^ {0,3}###[^\n]*\n", re.MULTILINE)
+# 상위 #·## 제목에서도 절이 끝난다. ### 로 시작하는 줄(#### 포함)은 지금처럼 경계 (#528)
+_NEXT_HEADING = re.compile(r"^ {0,3}(?:###|#{1,2}(?:[ \t]|$))", re.MULTILINE)
 
 
 def _replace_refs_section(text: str, body: str) -> Optional[str]:
     """참고 문서 절 본문을 body 로 바꾼다. 절이 없으면 None (#528).
 
     제목은 이모지를 빼고 공백을 줄인 글에 제목 글자가 든 ### 한 줄이고,
-    본문은 그다음 줄부터 다음 ### 줄 앞(또는 끝)까지다.
+    본문은 그다음 줄부터 다음 # ~ ### 제목 줄 앞(또는 끝)까지다.
     """
     for heading in _HEADING_LINE.finditer(text):
         if _REFS_TITLE in " ".join(strip_emojis(heading.group()).split()):
