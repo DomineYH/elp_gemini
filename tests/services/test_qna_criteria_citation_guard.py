@@ -10,50 +10,17 @@ from app.repositories.app_state_repository import (
 
 
 @pytest.mark.asyncio
-async def test_qna_skips_criteria_citation_when_sync_not_ok():
-    from app.services.criteria_context_service import (
-        build_criteria_context_or_notice,
-    )
+@pytest.mark.parametrize(
+    "state, notice",
+    [("needs_resync", "평가기준 동기화가 필요합니다."), (SYNC_STATE_OK, None)],
+)
+async def test_criteria_sync_notice_follows_sync_state(state, notice):
+    from app.services.criteria_context_service import criteria_sync_notice
 
     app_state = AsyncMock()
-    app_state.get = AsyncMock(return_value="needs_resync")
-    criteria_ctx_svc = AsyncMock()
+    app_state.get = AsyncMock(return_value=state)
 
-    ctx, notice = await build_criteria_context_or_notice(
-        app_state_repo=app_state,
-        criteria_context_service=criteria_ctx_svc,
-        question="test question",
-    )
-    assert ctx is None
-    assert notice == "평가기준 동기화가 필요합니다."
-
-
-@pytest.mark.asyncio
-async def test_qna_builds_normal_context_when_sync_ok():
-    from app.services.criteria_context_service import (
-        build_criteria_context_or_notice,
-    )
-
-    app_state = AsyncMock()
-    app_state.get = AsyncMock(return_value=SYNC_STATE_OK)
-    criteria_ctx_svc = AsyncMock()
-    criteria_ctx_svc.get_context = AsyncMock(
-        return_value={
-            "context_text": "some text",
-            "criteria_ids": [1],
-            "criteria_metadata": [],
-            "citations": [],
-        }
-    )
-
-    ctx, notice = await build_criteria_context_or_notice(
-        app_state_repo=app_state,
-        criteria_context_service=criteria_ctx_svc,
-        question="test question",
-    )
-    assert notice is None
-    assert ctx is not None
-    assert ctx["context_text"] == "some text"
+    assert await criteria_sync_notice(app_state) == notice
 
 
 @pytest.mark.asyncio
@@ -77,8 +44,8 @@ async def test_qna_uses_only_user_store_when_criteria_sync_not_ok():
         patch("app.services.qna_service.genai.Client", return_value=client),
         patch("app.services.qna_service.FileSearchService") as file_search_cls,
         patch(
-            "app.services.criteria_context_service.build_criteria_context_or_notice",
-            new=AsyncMock(return_value=(None, "평가기준 동기화가 필요합니다.")),
+            "app.services.criteria_context_service.criteria_sync_notice",
+            new=AsyncMock(return_value="평가기준 동기화가 필요합니다."),
         ),
     ):
         file_search = file_search_cls.return_value

@@ -75,9 +75,8 @@ async def test_qna_ask_question_does_not_block_loop():
     service.client.models.generate_content = Mock(side_effect=_slow_response)
 
     with patch(
-        "app.services.criteria_context_service."
-        "build_criteria_context_or_notice",
-        AsyncMock(return_value=(None, None)),
+        "app.services.criteria_context_service.criteria_sync_notice",
+        AsyncMock(return_value=None),
     ):
         result, ticks = await _ticks_while(
             service.ask_question(
@@ -175,9 +174,8 @@ async def test_qna_store_lookup_does_not_block_loop():
     service.client.models.generate_content = Mock(return_value=response)
 
     with patch(
-        "app.services.criteria_context_service."
-        "build_criteria_context_or_notice",
-        AsyncMock(return_value=(None, None)),
+        "app.services.criteria_context_service.criteria_sync_notice",
+        AsyncMock(return_value=None),
     ):
         result, ticks = await _ticks_while(
             service.ask_question(

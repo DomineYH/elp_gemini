@@ -144,9 +144,8 @@ async def ask(user):
             patch("app.services.qna_service.FileSearchService") as fs_cls,
             patch("app.services.qna_service.PromptLoaderService") as pl_cls,
             patch(
-                "app.services.criteria_context_service."
-                "build_criteria_context_or_notice",
-                AsyncMock(return_value=(None, None)),
+                "app.services.criteria_context_service.criteria_sync_notice",
+                AsyncMock(return_value=None),
             ),
             patch.object(
                 CriteriaVectorService,
@@ -506,9 +505,8 @@ async def test_qna_exhausted_first_request_keeps_session_another_tab_used(
             patch("app.services.qna_service.FileSearchService") as fs_cls,
             patch("app.services.qna_service.PromptLoaderService") as pl_cls,
             patch(
-                "app.services.criteria_context_service."
-                "build_criteria_context_or_notice",
-                AsyncMock(return_value=(None, None)),
+                "app.services.criteria_context_service.criteria_sync_notice",
+                AsyncMock(return_value=None),
             ),
             patch.object(
                 CriteriaVectorService,

@@ -68,9 +68,8 @@ def _make_service(db):
 # These are scoped to the source modules so the in-function
 # ``from X import Y`` picks up the mock.
 _COMMON_PATCHES = [
-    # criteria_context_service — make it return no context, no notice
-    "app.services.criteria_context_service.CriteriaContextService",
-    "app.services.criteria_context_service.build_criteria_context_or_notice",
+    # criteria_context_service — sync state ok, no notice
+    "app.services.criteria_context_service.criteria_sync_notice",
     "app.repositories.app_state_repository.AppStateRepository",
     # question_analyzer
     "app.services.question_analyzer.QuestionAnalyzer",
@@ -93,10 +92,9 @@ class TestQnAStoreUserIdKeying:
             svc.file_search_service.store_exists = Mock(return_value=True)
 
             with (
-                patch(_COMMON_PATCHES[0], Mock()),
-                patch(_COMMON_PATCHES[1], AsyncMock(return_value=(None, None))),
-                patch(_COMMON_PATCHES[2], Mock()),
-                patch(_COMMON_PATCHES[3]) as MockQA,  # noqa: N806
+                patch(_COMMON_PATCHES[0], AsyncMock(return_value=None)),
+                patch(_COMMON_PATCHES[1], Mock()),
+                patch(_COMMON_PATCHES[2]) as MockQA,  # noqa: N806
             ):
                 MockQA.return_value.analyze_question.return_value = {
                     "question_type": "general",
@@ -136,10 +134,9 @@ class TestQnAStoreUserIdKeying:
             )
 
             with (
-                patch(_COMMON_PATCHES[0], Mock()),
-                patch(_COMMON_PATCHES[1], AsyncMock(return_value=(None, None))),
-                patch(_COMMON_PATCHES[2], Mock()),
-                patch(_COMMON_PATCHES[3]) as MockQA,  # noqa: N806
+                patch(_COMMON_PATCHES[0], AsyncMock(return_value=None)),
+                patch(_COMMON_PATCHES[1], Mock()),
+                patch(_COMMON_PATCHES[2]) as MockQA,  # noqa: N806
                 patch(
                     "app.services.criteria_vector_service"
                     ".CriteriaVectorService.active_stable_id_filter",
@@ -314,9 +311,8 @@ async def qna_post(qna_db, monkeypatch):
                 return_value="QnA system prompt",
             ),
             patch(
-                "app.services.criteria_context_service."
-                "build_criteria_context_or_notice",
-                AsyncMock(return_value=(None, None)),
+                "app.services.criteria_context_service.criteria_sync_notice",
+                AsyncMock(return_value=None),
             ),
             patch(
                 "app.services.criteria_vector_service"

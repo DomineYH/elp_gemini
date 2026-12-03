@@ -216,6 +216,134 @@ def _saved_criteria(saved):
     return saved.citations["criteria"], json.loads(saved.used_criteria_ids)
 
 
+async def test_plain_question_is_one_call_without_presearch(qna):
+    await qna.add_criteria(C1)
+
+    result, _ = await qna.ask(Q_PLAIN)
+
+    assert qna.fake.stages() == ["final"]
+    assert _stores(qna.fake.final_call()) == [[USER_STORE]]
+    assert "평가기준 컨텍스트" not in qna.fake.final_call().contents
+    assert result["criteria_notice"] is None
+
+
+async def test_evaluation_question_is_two_calls_and_contents_have_no_presearch(
+    qna,
+):
+    await qna.add_criteria(C1)
+
+    await qna.ask(
+        Q_EVAL, history=[{"question": "이전 질문", "answer": "이전 답"}]
+    )
+
+    assert qna.fake.stages() == ["pass1", "final"]
+    final = qna.fake.final_call()
+    assert _stores(final) == [[RUBRIC_STORE]]
+    assert final.config.tools[0].file_search.metadata_filter == ACTIVE_FILTER
+    assert final.config.temperature == settings.QNA_TEMPERATURE
+    # 역할 지시문 바로 뒤에 이전 대화, 질문, 지도안 원문이 온다
+    role_prompt, rest = final.contents.split("\n\n**이전 대화:**\n")
+    assert role_prompt.startswith("\n\n**평가기준 문서를 참고하여")
+    assert role_prompt.endswith("내부 식별자는 답변에 쓰지 마세요.\n")
+    assert rest == (
+        "Q: 이전 질문\nA: 이전 답\n"
+        f"\n\n**질문:** {Q_EVAL}"
+        "\n\n**질의 대상 수업 지도안 원문 "
+        "(답변 근거는 반드시 여기서 찾으세요):**"
+        f"\n---\n{qna.fake.lesson_text}\n---"
+    )
+
+
+@pytest.mark.parametrize("alias", [None, "초등 정보 교육과정"])
+async def test_pass2_chunks_name_the_single_active_criterion(qna, alias):
+    cid = await qna.add_criteria(C1, alias=alias)
+    await qna.add_criteria("1_옛기준.pdf", status="archived")
+    qna.fake.final = _response("답변", ["1_.pdf", "1_.pdf"])
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    shown = alias or C1
+    assert result["sources"] == [shown, PLAN_TITLE]
+    assert _saved_criteria(saved) == (
+        [{"id": cid, "title": shown, "type": "criteria"}],
+        [cid],
+    )
+
+
+@pytest.mark.parametrize(
+    "titles, chunk_title, expected",
+    [
+        ((C1, C2), "2_.pdf", [C2]),  # 하나와만 같다
+        ((C1, C1_TWIN), "1_.pdf", [C1, C1_TWIN]),  # 둘 다 같다
+        ((C1, C2), "other.pdf", [C1, C2]),  # 어느 것과도 같지 않다
+    ],
+)
+async def test_pass2_chunk_title_selects_among_active_criteria(
+    qna, titles, chunk_title, expected
+):
+    ids = {title: await qna.add_criteria(title) for title in titles}
+    await qna.add_criteria("2_옛루브릭.pdf", status="archived")
+    qna.fake.final = _response("답변", [chunk_title])
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert result["sources"] == [*expected, PLAN_TITLE]
+    criteria, used_ids = _saved_criteria(saved)
+    assert [c["title"] for c in criteria] == expected
+    assert used_ids == [ids[title] for title in expected]
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [SimpleNamespace(tool_use_prompt_token_count=8001), None],
+    ids=["searched-without-chunks", "not-searched"],
+)
+async def test_no_pass2_chunks_lists_only_the_lesson_plan(qna, usage):
+    await qna.add_criteria(C1)
+    qna.fake.final = _response("답변", usage=usage)
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert qna.fake.stages() == ["pass1", "final"]
+    assert result["sources"] == [PLAN_TITLE]
+    assert _saved_criteria(saved) == ([], [])
+
+
+async def test_dual_tool_fallback_names_no_criteria(qna):
+    await qna.add_criteria(C1)
+    qna.fake.lesson_text = ""
+    qna.fake.final = _response("답변", ["1_.pdf"])
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert _stores(qna.fake.final_call()) == [[USER_STORE], [RUBRIC_STORE]]
+    assert result["sources"] == [PLAN_TITLE]
+    assert _saved_criteria(saved) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "sync_state, active_filter, notice",
+    [
+        ("needs_resync", ACTIVE_FILTER, "평가기준 동기화가 필요합니다."),
+        ("ok", None, "활성 평가기준이 없습니다."),
+    ],
+)
+async def test_criteria_notice_rules_are_unchanged(
+    qna, sync_state, active_filter, notice
+):
+    await qna.add_criteria(C1)
+    await qna.set_sync_state(sync_state)
+    qna.active_filter.return_value = active_filter
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert result["criteria_notice"] == notice
+    assert qna.fake.stages() == ["final"]
+    assert _stores(qna.fake.final_call()) == [[USER_STORE]]
+    assert f"[{notice}]" in qna.fake.final_call().contents
+    assert _saved_criteria(saved) == ([], [])
+
+
 @pytest.mark.parametrize(
     "titles, usage, expected",
     [

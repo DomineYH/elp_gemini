@@ -338,8 +338,8 @@ async def test_qna_evaluation_filters_rubric_store_by_active_stable_id():
         ),
         patch("app.services.qna_service.FileSearchService") as file_search_cls,
         patch(
-            "app.services.criteria_context_service.build_criteria_context_or_notice",
-            new=AsyncMock(return_value=(None, None)),
+            "app.services.criteria_context_service.criteria_sync_notice",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "app.services.criteria_vector_service."
@@ -407,8 +407,8 @@ async def test_qna_evaluation_skips_rubric_store_when_no_active_criteria():
         ),
         patch("app.services.qna_service.FileSearchService") as file_search_cls,
         patch(
-            "app.services.criteria_context_service.build_criteria_context_or_notice",
-            new=AsyncMock(return_value=(None, None)),
+            "app.services.criteria_context_service.criteria_sync_notice",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "app.services.criteria_vector_service."
@@ -473,8 +473,8 @@ async def test_qna_evaluation_continues_user_store_when_active_filter_fails():
         ),
         patch("app.services.qna_service.FileSearchService") as file_search_cls,
         patch(
-            "app.services.criteria_context_service.build_criteria_context_or_notice",
-            new=AsyncMock(return_value=(None, None)),
+            "app.services.criteria_context_service.criteria_sync_notice",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "app.repositories.app_state_repository.AppStateRepository"
@@ -1021,8 +1021,8 @@ async def test_evaluation_active_lookup_exhausted(env465, make, code, detail):
     assert res.headers.get("retry-after") == (
         "30" if code in (429, 503) else None
     )
-    # 앞선 기준 컨텍스트 검색의 생성은 남고, 최종 답변 생성만 없다
-    assert [g["scope"] for g in env.fake.gens] == [("context",)]
+    # 사전 검색이 없으므로(#527) 생성 호출이 하나도 없다
+    assert env.fake.gens == []
     assert len(env.fake.active_calls("stores")) == 3
     assert await env.state() == ("ok", None)
     env.marks["qna"].assert_not_called()
@@ -1037,7 +1037,7 @@ async def test_evaluation_active_lookup_other_5xx(env465):
 
     assert res.status_code == 500, res.text
     assert res.json()["detail"] == "질문 처리 중 오류가 발생했습니다."
-    assert [g["scope"] for g in env.fake.gens] == [("context",)]
+    assert env.fake.gens == []
     assert len(env.fake.active_calls("stores")) == 1
     assert await env.state() == ("ok", None)
     env.marks["qna"].assert_not_called()
@@ -1057,7 +1057,7 @@ async def test_other_user_after_active_lookup_failure(env465):
     res = await _ask(env, _Q_PLAIN)
     assert res.status_code == 200, res.text
     assert res.json()["criteria_notice"] is None
-    assert [g["scope"] for g in env.fake.gens] == [("context",), ()]
+    assert [g["scope"] for g in env.fake.gens] == [()]
 
     env.as_user("admin")
     with patch.object(
@@ -1283,14 +1283,7 @@ async def test_qna_failure_service_logs_hide_sdk_text(env465, caplog):
         for r in caplog.records
         if r.name.startswith("app.services.") and r.levelname == "ERROR"
     }
-    assert errors == {
-        "file_search_service": "검색 실패: ClientError 403",
-        "criteria_vector_service": "평가기준 검색 실패: ClientError 403",
-        "criteria_context_service": (
-            "평가 기준 컨텍스트 검색 실패: ClientError 403"
-        ),
-        "qna_service": "QnA 처리 실패: ClientError 403",
-    }
+    assert errors == {"qna_service": "QnA 처리 실패: ClientError 403"}
 
 
 @pytest.mark.asyncio
