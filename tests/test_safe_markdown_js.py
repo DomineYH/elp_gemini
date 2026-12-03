@@ -151,3 +151,17 @@ def test_cjk_strong_start_points_at_first_double_star():
         ["node", "-e", script], capture_output=True, text=True, check=True
     )
     assert json.loads(res.stdout) == [3, -1]
+
+
+# marked 15.0.12 의 npm 배포본 그대로다. 화면은 CDN 의 같은 판을 쓴다 (#528)
+MARKED_JS = Path("tests/js/vendor/marked.min.js")
+
+
+def test_vendored_marked_is_the_version_templates_pin():
+    head = MARKED_JS.read_text(encoding="utf-8")[:200]
+
+    for template in TEMPLATES:
+        pinned = re.search(
+            r"npm/marked@(\d+\.\d+\.\d+)/", template.read_text(encoding="utf-8")
+        )
+        assert f"marked v{pinned.group(1)} " in head
