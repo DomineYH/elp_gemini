@@ -884,6 +884,102 @@ class TestLessonPlanAnalysisService:
             "### File Search 참고 문서\n- 기준.pdf\n"
         )
 
+    def test_post_process_emoji_after_refs_title_keeps_next(self, service):
+        """#528: 제목 뒤에 이모지가 붙어도 모델 목록을 빼고 뒤 절을 남긴다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서 \U0001f4da\n"
+            "- 평가기준.pdf **\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+    def test_post_process_empty_model_refs_keeps_next(self, service):
+        """#528: 모델 목록이 비어 있어도 바로 뒤 절을 지우지 않는다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+    def test_post_process_takes_model_refs_out_before_closing_bold(
+        self, service
+    ):
+        """#528: 굵은 표시 보정 전에 모델 목록을 빼야 뒤 절 라벨이 닫힌다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "**평가기준.pdf\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+    def test_post_process_failure_never_returns_marker(
+        self, service, monkeypatch
+    ):
+        """#528: 표식을 넣은 뒤 실패해도 반환값에 표식이 없다."""
+
+        def boom(**_kwargs):
+            raise RuntimeError("render failed")
+
+        monkeypatch.setattr(
+            service, "_render_file_search_references_section", boom
+        )
+        raw = "## 종합 평가\n\n### File Search 참고 문서\n- 모델 목록\n"
+
+        processed = service._post_process_report(raw, criteria_aliases=[])
+
+        assert processed == raw
+
     def test_post_process_renders_placeholder_without_names(self, service):
         """이름이 하나도 없으면 지금처럼 자리표시 문구를 적는다."""
         processed = service._post_process_report("## a\n", criteria_aliases=[])

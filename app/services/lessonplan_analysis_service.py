@@ -44,6 +44,7 @@ from app.utils.gemini_retry import (
     safe_error_text,
     safe_exc_info,
 )
+from app.utils.text_sanitizer import strip_emojis
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +132,26 @@ def _close_dangling_bold(text: str) -> str:
 
 # 살균이 바꾸지 않는 ASCII 줄. 모델 출력에 있으면 쓰지 않는다 (#528)
 _REFS_MARKER = "@@FILE-SEARCH-REFS@@"
+
+_REFS_TITLE = "File Search 참고 문서"
+_HEADING_LINE = re.compile(r"^###[^\n]*\n", re.MULTILINE)
+_NEXT_HEADING = re.compile(r"^###", re.MULTILINE)
+
+
+def _replace_refs_section(text: str, body: str) -> Optional[str]:
+    """참고 문서 절 본문을 body 로 바꾼다. 절이 없으면 None (#528).
+
+    제목은 이모지를 빼고 공백을 줄인 글에 제목 글자가 든 ### 한 줄이고,
+    본문은 그다음 줄부터 다음 ### 줄 앞(또는 끝)까지다.
+    """
+    for heading in _HEADING_LINE.finditer(text):
+        if _REFS_TITLE in " ".join(strip_emojis(heading.group()).split()):
+            nxt = _NEXT_HEADING.search(text, heading.end())
+            if nxt is None:
+                return f"{text[: heading.end()]}{body}\n"
+            return f"{text[: heading.end()]}{body}\n\n{text[nxt.start():]}"
+    return None
+
 
 _MD_NAME_INLINE = re.compile(r"([\\`*\[\]<>&#~!|:@])")
 
@@ -828,6 +849,7 @@ class LessonPlanAnalysisService:
         """
         import re
 
+        unmarked = report
         try:
             # 0) LLM 이 학습된 양식으로 출력했을 수 있는 모델명 라인 제거.
             #    형태: `> - **분석 모델**: <임의 텍스트>` 또는
@@ -888,21 +910,13 @@ class LessonPlanAnalysisService:
                 criteria_aliases is not None
                 or lessonplan_original_filename is not None
             )
-            refs_pattern = (
-                r"(###\s*(?:[^\n]*?)?File Search 참고 문서\s*\n)"
-                r"(.*?)(\n###|\Z)"
-            )
             # 모델 목록의 짝 없는 ** 가 뒤 절과 묶이지 않게 살균 전에 표식으로 뺀다 (#528)
+            unmarked = report
             refs_marked = False
             if should_render_refs and _REFS_MARKER not in report:
-                refs_match = re.search(refs_pattern, report, flags=re.DOTALL)
-                if refs_match:
-                    report = (
-                        report[: refs_match.start()]
-                        + f"{refs_match.group(1)}{_REFS_MARKER}\n"
-                        + refs_match.group(3)
-                        + report[refs_match.end() :]
-                    )
+                marked = _replace_refs_section(report, _REFS_MARKER)
+                if marked is not None:
+                    report = marked
                     refs_marked = True
 
             # 살균보다 먼저 닫아야 짝 없는 ** 가 다음 줄의 ** 와 묶이지 않는다 (#441)
@@ -922,17 +936,10 @@ class LessonPlanAnalysisService:
                 )
                 if refs_marked:
                     report = report.replace(_REFS_MARKER, body, 1)
-                elif refs_match := re.search(
-                    refs_pattern, report, flags=re.DOTALL
-                ):
-                    header = refs_match.group(1)
-                    next_section = refs_match.group(3)
-                    new_section = f"{header}{body}\n{next_section}"
-                    report = (
-                        report[: refs_match.start()]
-                        + new_section
-                        + report[refs_match.end() :]
-                    )
+                elif (
+                    replaced := _replace_refs_section(report, body)
+                ) is not None:
+                    report = replaced
                 else:
                     # 섹션이 누락된 경우 끝에 부착
                     suffix = "\n\n### File Search 참고 문서\n" f"{body}\n"
@@ -944,11 +951,12 @@ class LessonPlanAnalysisService:
 
         except Exception as e:
             logger.warning(f"보고서 후처리 실패 (원본 반환): {e}")
-            # 후처리 자체가 실패하더라도 최소한 줄 단위 살균은 시도한다
+            # 후처리 자체가 실패하더라도 최소한 줄 단위 살균은 시도한다.
+            # 표식을 넣기 전 사본을 써서 표식이 새지 않게 한다 (#528)
             try:
-                return self._sanitize_report_lines(report)
+                return self._sanitize_report_lines(unmarked)
             except Exception:
-                return report
+                return unmarked
 
     def _sanitize_report_lines(self, report: str) -> str:
         """
