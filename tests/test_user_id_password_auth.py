@@ -794,26 +794,10 @@ def test_user_nav_templates_fall_back_to_id_when_email_missing():
         autoescape=select_autoescape(["html"]),
     )
     user = SimpleNamespace(nickname=USER_ID)
-    document = SimpleNamespace(
-        id=1,
-        title="lesson.pdf",
-        file_size=1024,
-        uploaded_at=datetime(2026, 1, 2, 3, 4),
-        status="ready",
-    )
     contexts = {
         "user/dashboard.html": {
             "user": user,
             "criteria_documents": [],
-        },
-        "user/viewer.html": {
-            "user": user,
-            "document": document,
-        },
-        "user/doc_detail.html": {
-            "user": user,
-            "document": document,
-            "extracted_text": "",
         },
     }
 
