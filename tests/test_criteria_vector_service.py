@@ -2,11 +2,10 @@
 CriteriaVectorService 단위 테스트
 """
 
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from app.schemas.alias_map import AliasMap, AliasMapEntry
 from app.services.criteria_vector_service import (
     CriteriaVectorService,
 )
@@ -18,7 +17,6 @@ def mock_file_search_service():
     mock_service = Mock()
     mock_service.client = Mock()
     mock_service.upload_document = AsyncMock()
-    mock_service.search_in_store = AsyncMock()
     return mock_service
 
 
@@ -65,134 +63,6 @@ async def test_upload_criteria_success(service):
     call_args = service.file_search_service.upload_document.call_args
     assert call_args[1]["metadata"]["type"] == "criteria"
     assert call_args[1]["metadata"]["subject"] == "math"
-
-
-@pytest.mark.asyncio
-async def test_search_criteria_uses_active_stable_id(service, monkeypatch):
-    """activate(A) 후 activate(B) 상태에서는 active B만 검색한다."""
-    # Given
-    query = "What is the rubric for essay writing?"
-
-    # Mock client
-    mock_client = service.file_search_service.client
-    mock_store = Mock()
-    mock_store.display_name = service.store_name
-    mock_store.name = "store123"
-
-    # Mock list() 메서드
-    mock_client.file_search_stores.list.return_value = [mock_store]
-
-    fake_alias = MagicMock()
-    fake_alias.fetch = AsyncMock(
-        return_value=(
-            "docs/alias-map",
-            AliasMap(
-                schema_version=1,
-                updated_at="2026-05-15T00:00:00Z",
-                entries={
-                    "01HA": AliasMapEntry(
-                        alias=None,
-                        status="uploaded",
-                        activated_at=None,
-                    ),
-                    "01HB": AliasMapEntry(
-                        alias=None,
-                        status="active",
-                        activated_at="2026-05-15T00:00:00Z",
-                    ),
-                },
-            ),
-        )
-    )
-
-    from app.services import criteria_alias_map_service
-
-    monkeypatch.setattr(
-        criteria_alias_map_service,
-        "CriteriaAliasMapService",
-        lambda **_kwargs: fake_alias,
-    )
-
-    # Mock search_in_store 응답
-    expected_result = {
-        "response_text": "The rubric for essay writing...",
-        "citations": [],
-        "sources_count": 1,
-    }
-    service.file_search_service.search_in_store.return_value = expected_result
-
-    # When
-    result = await service.search_criteria(query)
-
-    # Then
-    assert result == expected_result
-    service.file_search_service.search_in_store.assert_called_once()
-
-    # metadata_filter 확인
-    call_args = service.file_search_service.search_in_store.call_args
-    assert call_args[1]["metadata_filter"] == 'stable_id="01HB"'
-
-
-@pytest.mark.asyncio
-async def test_search_criteria_returns_empty_when_no_active_criteria(
-    service, monkeypatch
-):
-    """deactivate(A) 후 active가 없으면 criteria 검색을 수행하지 않는다."""
-    mock_client = service.file_search_service.client
-    mock_store = Mock()
-    mock_store.display_name = service.store_name
-    mock_store.name = "store123"
-    mock_client.file_search_stores.list.return_value = [mock_store]
-
-    fake_alias = MagicMock()
-    fake_alias.fetch = AsyncMock(
-        return_value=(
-            "docs/alias-map",
-            AliasMap(
-                schema_version=1,
-                updated_at="2026-05-15T00:00:00Z",
-                entries={
-                    "01HA": AliasMapEntry(
-                        alias=None,
-                        status="uploaded",
-                        activated_at=None,
-                    ),
-                },
-            ),
-        )
-    )
-
-    from app.services import criteria_alias_map_service
-
-    monkeypatch.setattr(
-        criteria_alias_map_service,
-        "CriteriaAliasMapService",
-        lambda **_kwargs: fake_alias,
-    )
-
-    result = await service.search_criteria("What is the rubric?")
-
-    assert result == {
-        "response_text": "",
-        "citations": [],
-        "sources_count": 0,
-    }
-    service.file_search_service.search_in_store.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_search_criteria_store_not_found(service):
-    """평가기준 Store 없음 테스트"""
-    # Given
-    query = "What is the rubric?"
-
-    # Mock client
-    mock_client = service.file_search_service.client
-    mock_client.file_search_stores.list.return_value = []
-
-    # When / Then
-    with pytest.raises(ValueError, match="찾을 수 없습니다"):
-        await service.search_criteria(query)
 
 
 @pytest.mark.asyncio

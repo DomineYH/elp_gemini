@@ -28,11 +28,7 @@ INCLUDE = '{% include "admin/_nav.html" %}'
 
 @pytest.mark.parametrize(
     "path",
-    sorted(
-        p
-        for p in ADMIN_TEMPLATES.glob("*.html")
-        if p.name not in ("eval_templates.html", "_nav.html")
-    ),
+    sorted(p for p in ADMIN_TEMPLATES.glob("*.html") if p.name != "_nav.html"),
     ids=lambda p: p.name,
 )
 def test_admin_template_uses_nav_partial(path):

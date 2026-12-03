@@ -112,6 +112,22 @@ ls -d data/*.bak-"$TS"   # DB 사본과 (그림이 있으면) 그림 사본이 �
 
 ## 버전별 메모
 
+### `/api/evaluations` 삭제 (#530)
+
+화면에서 부르는 곳이 없던 평가 경로와 그 전용 코드를 지웠습니다. 설정·DB 변경은 없습니다. `.env`의 `GEMINI_EVAL_MODEL`은 지도안 분석이 계속 쓰므로 그대로 둡니다.
+
+- **pull 전에(1단계에서) 남은 파일과 호출자를 봅니다.**
+  ```bash
+  ls -ld data/analys 2>/dev/null || echo "data/analys 없음"
+  find data/analys -type f -name '*.md' -printf '%TY-%Tm-%Td %TH:%TM %p\n' 2>/dev/null | sort
+  zgrep -hE '"(GET|POST) /(api/evaluations|eval/)' /var/log/nginx/access.log* | awk '{print $9}' | sort | uniq -c
+  ```
+  - `data/analys`가 있으면 안의 `.md`를 한 번 본 뒤 폴더째 지웁니다(`rm -r data/analys`). 새 코드는 이 폴더를 읽지도 만들지도 않습니다. git이 무시하는 폴더가 아니라서 남아 있으면 `git status`에 추적 안 하는 파일로 보입니다.
+  - 접근 로그에 200·201이 있으면 이 경로를 직접 부르던 사람이 있는 것입니다. 업데이트 뒤에는 404가 되므로 대시보드의 지도안 분석을 쓰도록 알립니다. 401뿐이면 사용이 아닙니다.
+- **`prompt/prompt.md`가 바뀝니다**(`## evaluation` 절 삭제). 관리자 프롬프트 화면에서 프롬프트를 고친 적이 있으면 1-1의 `git status`에 이 파일이 수정으로 나오고 pull이 멈춥니다. 고친 내용을 어떻게 할지 먼저 정합니다.
+- **업데이트 뒤:** 관리자 프롬프트 화면에 "평가" 카드가 없고 나머지 유형은 그대로입니다.
+- **되돌리기:** 코드만 되돌리면 됩니다. 지운 `data/analys`는 되돌아오지 않습니다.
+
 ### 제시 그림 (#508, PR #511, 2026-12-01 병합)
 
 **반드시 할 것**

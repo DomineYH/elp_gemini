@@ -108,43 +108,11 @@ ALLOWED = {
         "AdminDeletionService._remove_user_upload_files",
     ): FILE_IO,
     (
-        "app/services/analysis_storage_service.py",
-        "AnalysisStorageService._ensure_directory_exists",
-    ): FILE_IO,
-    (
-        "app/services/analysis_storage_service.py",
-        "AnalysisStorageService.save_analysis",
-    ): FILE_IO,
-    (
-        "app/services/analysis_storage_service.py",
-        "AnalysisStorageService.get_analysis",
-    ): FILE_IO,
-    (
-        "app/services/analysis_storage_service.py",
-        "AnalysisStorageService.list_analyses",
-    ): FILE_IO,
-    (
-        "app/services/analysis_storage_service.py",
-        "AnalysisStorageService.delete_analysis",
-    ): FILE_IO,
-    (
-        "app/services/analysis_storage_service.py",
-        "AnalysisStorageService.get_storage_stats",
-    ): FILE_IO,
-    (
         "app/services/criteria_alias_map_service.py",
         "CriteriaAliasMapService.fetch",
     ): "alias_map 문서 "
     + PARSING
     + " (#485 에서 그대로 둠)",
-    (
-        "app/services/eval_prompt_builder.py",
-        "EvaluationPromptBuilder.parse_evaluation_response",
-    ): PARSING,
-    (
-        "app/services/file_search_service.py",
-        "FileSearchService._extract_citations",
-    ): PARSING,
     (
         "app/services/file_validator.py",
         "FileValidator.validate_file",
