@@ -44,7 +44,6 @@ from app.utils.gemini_retry import (
     safe_error_text,
     safe_exc_info,
 )
-from app.utils.text_sanitizer import strip_emojis
 
 logger = logging.getLogger(__name__)
 
@@ -132,27 +131,6 @@ def _close_dangling_bold(text: str) -> str:
 
 # 살균이 바꾸지 않는 ASCII 줄. 모델 출력에 있으면 쓰지 않는다 (#528)
 _REFS_MARKER = "@@FILE-SEARCH-REFS@@"
-
-_REFS_TITLE = "File Search 참고 문서"
-_HEADING_LINE = re.compile(r"^ {0,3}###[^\n]*\n", re.MULTILINE)
-# 상위 #·## 제목에서도 절이 끝난다. ### 로 시작하는 줄(#### 포함)은 지금처럼 경계 (#528)
-_NEXT_HEADING = re.compile(r"^ {0,3}(?:###|#{1,2}(?:[ \t]|$))", re.MULTILINE)
-
-
-def _replace_refs_section(text: str, body: str) -> Optional[str]:
-    """참고 문서 절 본문을 body 로 바꾼다. 절이 없으면 None (#528).
-
-    제목은 이모지를 빼고 공백을 줄인 글에 제목 글자가 든 ### 한 줄이고,
-    본문은 그다음 줄부터 다음 # ~ ### 제목 줄 앞(또는 끝)까지다.
-    """
-    for heading in _HEADING_LINE.finditer(text):
-        if _REFS_TITLE in " ".join(strip_emojis(heading.group()).split()):
-            nxt = _NEXT_HEADING.search(text, heading.end())
-            if nxt is None:
-                return f"{text[: heading.end()]}{body}\n"
-            return f"{text[: heading.end()]}{body}\n\n{text[nxt.start():]}"
-    return None
-
 
 _MD_NAME_INLINE = re.compile(r"([\\`*\[\]<>&#~!|:@])")
 
@@ -835,10 +813,10 @@ class LessonPlanAnalysisService:
         0. `**분석 모델**:` 줄 제거, `**분석 일시**:` 를 서버 KST 시각으로 기입
         1. 'Vector Search 참고 자료' 섹션이 비구조화된 긴 텍스트일 경우
            목록으로 정리
-        2. 본문 전체에서 이모지/픽토그램 제거
-           (LLM이 출력했더라도 일관된 텍스트 형식 유지)
-        3. 'File Search 참고 문서' 섹션을 서버 렌더로 교체 (인자 제공 시).
+        2. 'File Search 참고 문서' 섹션을 서버 렌더로 교체 (인자 제공 시).
            섹션이 없으면 보고서 끝에 부착.
+        3. 본문 전체에서 이모지/픽토그램 제거
+           (LLM이 출력했더라도 일관된 텍스트 형식 유지)
 
         Args:
             report: 원본 Markdown 보고서
@@ -907,46 +885,53 @@ class LessonPlanAnalysisService:
                         + report[match.end() :]
                     )
 
+            # 2) "File Search 참고 문서" 섹션을 서버 렌더로 교체
+            #    (인자 제공 시). 섹션이 없으면 보고서 끝에 부착.
             should_render_refs = (
                 criteria_aliases is not None
                 or lessonplan_original_filename is not None
             )
-            # 모델 목록의 짝 없는 ** 가 뒤 절과 묶이지 않게 살균 전에 표식으로 뺀다 (#528)
             unmarked = report
-            refs_marked = False
-            if should_render_refs and _REFS_MARKER not in report:
-                marked = _replace_refs_section(report, _REFS_MARKER)
-                if marked is not None:
-                    report = marked
-                    refs_marked = True
-
-            # 살균보다 먼저 닫아야 짝 없는 ** 가 다음 줄의 ** 와 묶이지 않는다 (#441)
-            report = _close_dangling_bold(report)
-
-            # 2) 본문 이모지 제거. 블록 인용 라인은 사용자 문서
-            # 인용 충실성을 위해 보존한다.
-            report = self._sanitize_report_lines(report)
-
-            # 3) "File Search 참고 문서" 섹션을 서버 렌더로 교체
-            #    (인자 제공 시). 섹션이 없으면 보고서 끝에 부착.
-            # 이름은 서버가 만든 글이라 살균 뒤에 붙인다 (#528)
+            # 이름은 살균하지 않도록 표식 줄로 두고 살균 뒤에 넣는다 (#528)
+            marked = should_render_refs and _REFS_MARKER not in report
             if should_render_refs:
                 body = self._render_file_search_references_section(
                     criteria_aliases=criteria_aliases or [],
                     lessonplan_original_filename=(lessonplan_original_filename),
                 )
-                if refs_marked:
-                    report = report.replace(_REFS_MARKER, body, 1)
-                elif (
-                    replaced := _replace_refs_section(report, body)
-                ) is not None:
-                    report = replaced
+                section_body = _REFS_MARKER if marked else body
+                refs_pattern = (
+                    r"(###\s*(?:[^\n]*?)?File Search 참고 문서\s*\n)"
+                    r"(.*?)(\n###|\Z)"
+                )
+                refs_match = re.search(refs_pattern, report, flags=re.DOTALL)
+                if refs_match:
+                    header = refs_match.group(1)
+                    next_section = refs_match.group(3)
+                    new_section = f"{header}{section_body}\n{next_section}"
+                    report = (
+                        report[: refs_match.start()]
+                        + new_section
+                        + report[refs_match.end() :]
+                    )
                 else:
                     # 섹션이 누락된 경우 끝에 부착
-                    suffix = "\n\n### File Search 참고 문서\n" f"{body}\n"
+                    suffix = (
+                        "\n\n### File Search 참고 문서\n" f"{section_body}\n"
+                    )
                     if not report.endswith("\n"):
                         report += "\n"
                     report += suffix
+
+            # 살균보다 먼저 닫아야 짝 없는 ** 가 다음 줄의 ** 와 묶이지 않는다 (#441)
+            report = _close_dangling_bold(report)
+
+            # 3) 본문 이모지 제거. 블록 인용 라인은 사용자 문서
+            # 인용 충실성을 위해 보존한다.
+            report = self._sanitize_report_lines(report)
+
+            if marked:
+                report = report.replace(_REFS_MARKER, body, 1)
 
             return report
 

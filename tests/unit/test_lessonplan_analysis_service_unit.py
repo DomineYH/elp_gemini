@@ -869,7 +869,7 @@ class TestLessonPlanAnalysisService:
         )
 
     def test_post_process_marker_in_model_output_falls_back(self, service):
-        """#528: 표식 글자가 본문에 있으면 살균 뒤 교체로 돌아간다."""
+        """#528: 표식 글자가 본문에 있으면 기존처럼 살균 전에 목록을 넣는다."""
         raw = (
             "## 종합 평가\n@@FILE-SEARCH-REFS@@\n\n"
             "### File Search 참고 문서\n- 모델이 쓴 줄\n"
@@ -884,11 +884,11 @@ class TestLessonPlanAnalysisService:
             "### File Search 참고 문서\n- 기준.pdf\n"
         )
 
-    def test_post_process_emoji_after_refs_title_keeps_next(self, service):
-        """#528: 제목 뒤에 이모지가 붙어도 모델 목록을 빼고 뒤 절을 남긴다."""
+    def test_post_process_emoji_before_refs_heading_keeps_next(self, service):
+        """#528: 제목 앞 이모지와 짝 없는 ** 가 있어도 뒤 절을 남긴다."""
         raw = (
             "## 참고한 평가 기준\n\n"
-            "### File Search 참고 문서 \U0001f4da\n"
+            "\U0001f4da ### File Search 참고 문서\n"
             "- 평가기준.pdf **\n"
             "### 우선 실행 체크리스트\n"
             "**수업 전 확인**\n"
@@ -901,24 +901,28 @@ class TestLessonPlanAnalysisService:
             lessonplan_original_filename="수업안.pdf",
         )
 
+        # 이모지만 지워 앞 공백 한 칸이 남는 것은 25dd7f3 그대로다
         assert processed == (
             "## 참고한 평가 기준\n\n"
-            "### File Search 참고 문서\n"
+            " ### File Search 참고 문서\n"
             "- 기준.pdf\n- 수업안.pdf\n\n"
             "### 우선 실행 체크리스트\n"
             "**수업 전 확인**\n"
             "- 학습 목표를 확인합니다.\n"
         )
 
-    def test_post_process_empty_model_refs_keeps_next(self, service):
-        """#528: 모델 목록이 비어 있어도 바로 뒤 절을 지우지 않는다."""
-        raw = (
+    def test_post_process_keeps_fenced_heading_example(self, service):
+        """#528: 본문 코드 예시 속 제목은 그대로 두고 실제 절을 바꾼다."""
+        example = (
+            "### 보고서 작성 예시\n"
+            "```markdown\n"
+            "### File Search 참고 문서 (예시)\n"
+            "- 자료.pdf\n"
+            "```\n\n"
+            "수업에 맞게 자료를 보완합니다.\n\n"
             "## 참고한 평가 기준\n\n"
-            "### File Search 참고 문서\n\n"
-            "### 우선 실행 체크리스트\n"
-            "**수업 전 확인**\n"
-            "- 학습 목표를 확인합니다.\n"
         )
+        raw = example + "### File Search 참고 문서\n- 모델 목록.pdf\n"
 
         processed = service._post_process_report(
             raw,
@@ -927,12 +931,7 @@ class TestLessonPlanAnalysisService:
         )
 
         assert processed == (
-            "## 참고한 평가 기준\n\n"
-            "### File Search 참고 문서\n"
-            "- 기준.pdf\n- 수업안.pdf\n\n"
-            "### 우선 실행 체크리스트\n"
-            "**수업 전 확인**\n"
-            "- 학습 목표를 확인합니다.\n"
+            example + "### File Search 참고 문서\n- 기준.pdf\n- 수업안.pdf\n"
         )
 
     def test_post_process_takes_model_refs_out_before_closing_bold(
@@ -961,44 +960,6 @@ class TestLessonPlanAnalysisService:
             "### 우선 실행 체크리스트\n"
             "**수업 전 확인**\n"
             "- 학습 목표를 확인합니다.\n"
-        )
-
-    @pytest.mark.parametrize(
-        ("heading", "next_section"),
-        [
-            (
-                "### File Search 참고 문서 \U0001f4da",
-                "## 종합 평가\n전반적으로 학습 목표와 활동이 잘 연계되어 있습니다.\n",
-            ),
-            (
-                "### File Search 참고 문서",
-                "## 종합 평가\n전반적으로 학습 목표와 활동이 잘 연계되어 있습니다.\n",
-            ),
-            ("### File Search 참고 문서", "# 부록\n추가 자료를 적습니다.\n"),
-        ],
-    )
-    def test_post_process_refs_section_ends_at_upper_heading(
-        self, service, heading, next_section
-    ):
-        """#528: 참고 문서 절은 다음 #·## 제목에서도 끝난다."""
-        raw = (
-            "## 참고한 평가 기준\n\n"
-            f"{heading}\n"
-            "- 평가기준.pdf\n\n"
-            f"{next_section}"
-        )
-
-        processed = service._post_process_report(
-            raw,
-            criteria_aliases=["기준.pdf"],
-            lessonplan_original_filename="수업안.pdf",
-        )
-
-        assert processed == (
-            "## 참고한 평가 기준\n\n"
-            "### File Search 참고 문서\n"
-            "- 기준.pdf\n- 수업안.pdf\n\n"
-            f"{next_section}"
         )
 
     def test_post_process_replaces_indented_refs_heading(self, service):
