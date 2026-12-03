@@ -407,30 +407,25 @@ class TestLessonPlanAnalysisService:
         )
         assert match.group(1) == today_kst
 
-    def test_post_process_handles_vector_search_section_without_emoji(
-        self, service
-    ):
-        """
-        '🔍 Vector Search 참고 자료' 헤더에서 이모지가 사라져도 후처리가
-        정상 동작한다.
-        (LLM이 이모지 없이 헤더를 출력해도 기존 가독성 개선 로직이
-        작동해야 한다)
-        """
-        raw = (
-            "## 종합 평가\n\n"
-            "### Vector Search 참고 자료\n"
-            "이것은 100자 이상의 비구조화된 평가기준 문장입니다. "
-            "두 번째 문장입니다 추가 길이를 위해. "
-            "세 번째 문장입니다 더 길게 만들기 위해서요.\n\n"
-            "### File Search 참고 문서\n- 문서1\n"
+    def test_post_process_leaves_vector_search_section_alone(self, service):
+        """#535: 빈 'Vector Search 참고 자료' 절 뒤의 절을 목록으로 바꾸지 않는다."""
+        sentence = "학습 목표를 수업 전에 학생과 함께 확인하는 활동을 넣습니다."
+        body = (
+            "## 5. 개선 및 보완을 위한 제안\n\n"
+            "### Vector Search 참고 자료\n\n"
+            "### 우선 실행 체크리스트\n"
+            + " ".join([sentence] * 9)
+            + "\n\n## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
         )
 
-        processed = service._post_process_report(raw)
+        processed = service._post_process_report(
+            body + "- 모델.pdf\n",
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
 
-        # 가독성 개선이 동작했다면 '- ' 로 시작하는 목록이 생성된다
-        assert "- " in processed
-        # 이모지는 어차피 없지만, 출력에도 없어야 한다
-        assert "🔍" not in processed
+        assert processed == body + "- 기준.pdf\n- 수업안.pdf\n"
 
     def test_post_process_preserves_emojis_in_blockquote_citations(
         self, service

@@ -809,11 +809,9 @@ class LessonPlanAnalysisService:
         """
         보고서 후처리:
         0. `**분석 모델**:` 줄 제거, `**분석 일시**:` 를 서버 KST 시각으로 기입
-        1. 'Vector Search 참고 자료' 섹션이 비구조화된 긴 텍스트일 경우
-           목록으로 정리
-        2. 'File Search 참고 문서' 섹션을 서버 렌더로 교체 (인자 제공 시).
+        1. 'File Search 참고 문서' 섹션을 서버 렌더로 교체 (인자 제공 시).
            섹션이 없으면 보고서 끝에 부착.
-        3. 본문 전체에서 이모지/픽토그램 제거
+        2. 본문 전체에서 이모지/픽토그램 제거
            (LLM이 출력했더라도 일관된 텍스트 형식 유지)
 
         Args:
@@ -851,39 +849,7 @@ class LessonPlanAnalysisService:
                 flags=re.MULTILINE,
             )
 
-            # 1) "Vector Search 참고 자료" 섹션 가독성 개선
-            # 이모지 유무와 무관하게 매칭되도록 패턴에서 🔍 의존을 제거한다.
-            pattern = (
-                r"(###\s*(?:[^\n]*?)?Vector Search 참고 자료\s*\n)"
-                r"(.*?)(\n###|\Z)"
-            )
-            match = re.search(pattern, report, flags=re.DOTALL)
-
-            if match:
-                header = match.group(1)
-                content = match.group(2).strip()
-                next_section = match.group(3)
-
-                # 이미 구조화되어 있는지 확인 (목록/번호가 있으면 이미 구조화됨)
-                already_structured = re.search(
-                    r"^\s*[0-9]+\.|\s*-|\s*\*",
-                    content,
-                    re.MULTILINE,
-                )
-                if not already_structured and len(content) > 100:
-                    sentences = re.split(r"(?<=[.!?])\s+", content)
-                    sentences = [
-                        s.strip() for s in sentences if len(s.strip()) > 20
-                    ]
-                    formatted = "\n".join([f"- {s}" for s in sentences[:8]])
-                    new_section = f"{header}\n{formatted}\n{next_section}"
-                    report = (
-                        report[: match.start()]
-                        + new_section
-                        + report[match.end() :]
-                    )
-
-            # 2) "File Search 참고 문서" 섹션을 서버 렌더로 교체
+            # 1) "File Search 참고 문서" 섹션을 서버 렌더로 교체
             #    (인자 제공 시). 섹션이 없으면 보고서 끝에 부착.
             should_render_refs = (
                 criteria_aliases is not None
@@ -921,7 +887,7 @@ class LessonPlanAnalysisService:
             # 살균보다 먼저 닫아야 짝 없는 ** 가 다음 줄의 ** 와 묶이지 않는다 (#441)
             report = _close_dangling_bold(report)
 
-            # 3) 본문 이모지 제거. 블록 인용 라인은 사용자 문서
+            # 2) 본문 이모지 제거. 블록 인용 라인은 사용자 문서
             # 인용 충실성을 위해 보존한다.
             report = self._sanitize_report_lines(report)
 
