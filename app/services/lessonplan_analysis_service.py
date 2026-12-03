@@ -9,6 +9,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
+from uuid import uuid4
 
 import httpx
 from google import genai
@@ -127,6 +128,24 @@ def _close_dangling_bold(text: str) -> str:
         )
         for part in parts
     )
+
+
+_MD_NAME_INLINE = re.compile(r"([\\`*\[\]<>&#~!|:@])")
+
+
+def _escape_markdown_name(name: str) -> str:
+    """참고 문서 목록에 넣을 이름을 Markdown 일반 글자로 만든다 (#528)."""
+    body = name.lstrip(" \t")
+    lead = name[: len(name) - len(body)]
+    body = _MD_NAME_INLINE.sub(r"\\\1", body)
+    # 글자·숫자 바로 뒤의 _ 는 강조를 열 수 없으므로 둔다
+    body = re.sub(r"(?<![^\W_])_", r"\\_", body)
+    body = re.sub(r"^(\d+)([.)])(?=[ \t]|$)", r"\1\\\2", body)  # 번호 목록
+    body = re.sub(r"^([-+=])", r"\\\1", body)  # 목록, setext 밑줄
+    # GFM 자동 링크는 낱말 중간의 www. 에서도 걸린다
+    body = re.sub(r"(?i)(www)\.", r"\1\\.", body)
+    # 앞 공백 4칸은 코드 블록이 되므로 문자 참조로 적는다
+    return "".join(f"&#{ord(c)};" for c in lead) + body
 
 
 async def _mark_criteria_filter_needs_resync(
@@ -807,6 +826,7 @@ class LessonPlanAnalysisService:
         """
         import re
 
+        unmarked = report
         try:
             # 0) LLM 이 학습된 양식으로 출력했을 수 있는 모델명 라인 제거.
             #    형태: `> - **분석 모델**: <임의 텍스트>` 또는
@@ -869,6 +889,9 @@ class LessonPlanAnalysisService:
                 criteria_aliases is not None
                 or lessonplan_original_filename is not None
             )
+            unmarked = report
+            # 이름은 살균하지 않도록 호출마다 새 표식 줄로 두고 살균 뒤에 넣는다 (#528)
+            marker = f"@@FILE-SEARCH-REFS-{uuid4().hex}@@"
             if should_render_refs:
                 body = self._render_file_search_references_section(
                     criteria_aliases=criteria_aliases or [],
@@ -882,7 +905,7 @@ class LessonPlanAnalysisService:
                 if refs_match:
                     header = refs_match.group(1)
                     next_section = refs_match.group(3)
-                    new_section = f"{header}{body}\n{next_section}"
+                    new_section = f"{header}{marker}\n{next_section}"
                     report = (
                         report[: refs_match.start()]
                         + new_section
@@ -890,7 +913,7 @@ class LessonPlanAnalysisService:
                     )
                 else:
                     # 섹션이 누락된 경우 끝에 부착
-                    suffix = "\n\n### File Search 참고 문서\n" f"{body}\n"
+                    suffix = "\n\n### File Search 참고 문서\n" f"{marker}\n"
                     if not report.endswith("\n"):
                         report += "\n"
                     report += suffix
@@ -902,15 +925,19 @@ class LessonPlanAnalysisService:
             # 인용 충실성을 위해 보존한다.
             report = self._sanitize_report_lines(report)
 
+            if should_render_refs:
+                report = report.replace(marker, body, 1)
+
             return report
 
         except Exception as e:
             logger.warning(f"보고서 후처리 실패 (원본 반환): {e}")
-            # 후처리 자체가 실패하더라도 최소한 줄 단위 살균은 시도한다
+            # 후처리 자체가 실패하더라도 최소한 줄 단위 살균은 시도한다.
+            # 표식을 넣기 전 사본을 써서 표식이 새지 않게 한다 (#528)
             try:
-                return self._sanitize_report_lines(report)
+                return self._sanitize_report_lines(unmarked)
             except Exception:
-                return report
+                return unmarked
 
     def _sanitize_report_lines(self, report: str) -> str:
         """
@@ -1079,7 +1106,7 @@ class LessonPlanAnalysisService:
             items.append(lessonplan_original_filename)
         if not items:
             return "(표시할 항목이 없습니다)"
-        return "\n".join(f"- {item}" for item in items)
+        return "\n".join(f"- {_escape_markdown_name(item)}" for item in items)
 
     def _extract_citations(self, response) -> Optional[dict]:
         """

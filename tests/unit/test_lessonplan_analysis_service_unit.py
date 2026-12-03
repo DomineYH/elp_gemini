@@ -800,6 +800,282 @@ class TestLessonPlanAnalysisService:
         # 부착되어도 이전 본문은 보존
         assert "## 종합 평가" in processed
 
+    def test_post_process_keeps_reference_names_unsanitized(self, service):
+        """#528: 참고 문서 이름은 살균을 거치지 않고, 본문 살균은 그대로다."""
+        name = "\U0001f4da 자료  ✅.pdf"  # 이모지와 공백 2칸
+        raw = "## 종합 \U0001f4da 평가\n\n본문  두 칸\n"
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["a  b"],
+            lessonplan_original_filename=name,
+        )
+
+        assert processed.endswith(
+            f"### File Search 참고 문서\n- a  b\n- {name}\n"
+        )
+        assert processed.startswith("## 종합 평가\n\n본문 두 칸\n")
+
+    def test_post_process_replaces_decorated_section_and_keeps_next(
+        self, service
+    ):
+        """#528: 살균 뒤에 교체해도 이모지 붙은 절 제목을 찾고 뒤 절을 남긴다."""
+        raw = (
+            "## 종합 평가\n\n"
+            "### \U0001f4da File Search 참고 문서\n"
+            "- 모델이 쓴 줄\n\n"
+            "### 다음 절\n끝\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=[],
+            lessonplan_original_filename="[x] 수업안.pdf",
+        )
+
+        assert processed == (
+            "## 종합 평가\n\n"
+            "### File Search 참고 문서\n"
+            "- \\[x\\] 수업안.pdf\n\n"
+            "### 다음 절\n끝\n"
+        )
+
+    def test_post_process_unbalanced_bold_in_model_refs_keeps_next(
+        self, service
+    ):
+        """#528: 모델 목록의 짝 없는 ** 가 뒤 절을 지우지 않는다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 평가기준.pdf **\n"
+            "### 다음 절\n"
+            "**보존 제목**\n"
+            "보존할 문장\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 다음 절\n"
+            "**보존 제목**\n"
+            "보존할 문장\n"
+        )
+
+    @pytest.mark.parametrize(
+        ("body_line", "lessonplan", "listed"),
+        [
+            # 살균이 본문에 옛 표식 글자를 만든다 (532r4 #1)
+            ("@@FILE-\U0001f4daSEARCH-REFS@@", "수업안.pdf", "수업안.pdf"),
+            # 본문에 옛 표식 글자 그대로, 이모지 지도안 이름 (532r4 #1)
+            (
+                "@@FILE-SEARCH-REFS@@",
+                "\U0001f4da 자료  \u2705.pdf",
+                "\U0001f4da 자료  \u2705.pdf",
+            ),
+        ],
+    )
+    def test_post_process_marker_like_body_keeps_list_in_section(
+        self, service, body_line, lessonplan, listed
+    ):
+        """#528: 본문의 표식 비슷한 글자와 무관하게 목록은 참고 문서 절에 들어간다."""
+        raw = (
+            f"## 종합 평가\n{body_line}\n\n"
+            "### File Search 참고 문서\n- 모델.pdf\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename=lessonplan,
+        )
+
+        # 본문 줄은 25dd7f3 처럼 살균만 된다
+        assert processed == (
+            "## 종합 평가\n@@FILE-SEARCH-REFS@@\n\n"
+            f"### File Search 참고 문서\n- 기준.pdf\n- {listed}\n"
+        )
+
+    def test_post_process_emoji_before_refs_heading_keeps_next(self, service):
+        """#528: 제목 앞 이모지와 짝 없는 ** 가 있어도 뒤 절을 남긴다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "\U0001f4da ### File Search 참고 문서\n"
+            "- 평가기준.pdf **\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        # 이모지만 지워 앞 공백 한 칸이 남는 것은 25dd7f3 그대로다
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            " ### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+    def test_post_process_keeps_fenced_heading_example(self, service):
+        """#528: 본문 코드 예시 속 제목은 그대로 두고 실제 절을 바꾼다."""
+        example = (
+            "### 보고서 작성 예시\n"
+            "```markdown\n"
+            "### File Search 참고 문서 (예시)\n"
+            "- 자료.pdf\n"
+            "```\n\n"
+            "수업에 맞게 자료를 보완합니다.\n\n"
+            "## 참고한 평가 기준\n\n"
+        )
+        raw = example + "### File Search 참고 문서\n- 모델 목록.pdf\n"
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            example + "### File Search 참고 문서\n- 기준.pdf\n- 수업안.pdf\n"
+        )
+
+    def test_post_process_takes_model_refs_out_before_closing_bold(
+        self, service
+    ):
+        """#528: 굵은 표시 보정 전에 모델 목록을 빼야 뒤 절 라벨이 닫힌다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "**평가기준.pdf\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+    def test_post_process_replaces_indented_refs_heading(self, service):
+        """#528: 앞 공백 3칸까지의 제목도 제자리에서 바꾼다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "  ### File Search 참고 문서\n"
+            "- 평가기준.pdf **\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed.count("File Search 참고 문서") == 1
+        assert processed.endswith(
+            "File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 우선 실행 체크리스트\n"
+            "**수업 전 확인**\n"
+            "- 학습 목표를 확인합니다.\n"
+        )
+
+    def test_post_process_failure_never_returns_marker(
+        self, service, monkeypatch
+    ):
+        """#528: 표식을 넣은 뒤 실패해도 반환값에 표식이 없다."""
+
+        def boom(**_kwargs):
+            raise RuntimeError("render failed")
+
+        monkeypatch.setattr(
+            service, "_render_file_search_references_section", boom
+        )
+        raw = "## 종합 평가\n\n### File Search 참고 문서\n- 모델 목록\n"
+
+        processed = service._post_process_report(raw, criteria_aliases=[])
+
+        assert processed == raw
+
+    def test_post_process_failure_after_marker_never_returns_marker(
+        self, service, monkeypatch
+    ):
+        """#528: 표식을 넣은 뒤 살균이 실패해도 반환값에 표식이 없다."""
+        original = service._sanitize_report_lines
+        calls = []
+
+        def fail_first(report):
+            calls.append(report)
+            if len(calls) == 1:
+                raise RuntimeError("sanitize failed")
+            return original(report)
+
+        monkeypatch.setattr(service, "_sanitize_report_lines", fail_first)
+        raw = "## 종합 평가\n\n### File Search 참고 문서\n- 모델 목록\n"
+
+        processed = service._post_process_report(
+            raw, criteria_aliases=["기준.pdf"]
+        )
+
+        assert "@@FILE-SEARCH-REFS" in calls[0]
+        assert "@@" not in processed
+        assert processed == raw
+
+    def test_post_process_renders_placeholder_without_names(self, service):
+        """이름이 하나도 없으면 지금처럼 자리표시 문구를 적는다."""
+        processed = service._post_process_report("## a\n", criteria_aliases=[])
+
+        assert processed.endswith(
+            "### File Search 참고 문서\n(표시할 항목이 없습니다)\n"
+        )
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "1_초등정보교육과정.pdf",
+            "수업안.pdf",
+            "정보 교육과정 평가기준",
+            "1.평가기준.pdf",
+            "지도안_(최종).pdf",
+        ],
+    )
+    def test_render_file_search_references_keeps_ordinary_names(
+        self, service, name
+    ):
+        """#528: 평범한 이름에는 역슬래시가 붙지 않는다."""
+        assert (
+            service._render_file_search_references_section(
+                criteria_aliases=[name], lessonplan_original_filename=None
+            )
+            == f"- {name}"
+        )
+
     def test_post_process_keeps_legacy_signature(self, service):
         """기존 호출 형태(인자 미제공)는 그대로 작동하여 회귀가 없다."""
         raw = (
