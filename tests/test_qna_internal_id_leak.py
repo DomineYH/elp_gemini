@@ -11,6 +11,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
@@ -260,7 +261,7 @@ async def test_evaluation_keeps_pass1_chunks_without_pass2_grounding():
 
 
 @pytest.mark.asyncio
-async def test_evaluation_falls_back_to_dual_tools_when_pass1_empty():
+async def test_evaluation_falls_back_to_user_store_only_when_pass1_empty():
     client, _, _ = await _ask(
         "평가 계획의 보완점은 무엇인가요?",
         "보완점입니다.",
@@ -268,20 +269,25 @@ async def test_evaluation_falls_back_to_dual_tools_when_pass1_empty():
     )
     calls = client.models.generate_content.call_args_list
     assert len(calls) == 2
-    assert _stores(calls[1].kwargs) == [[USER_STORE], [RUBRIC_STORE]]
+    # 이중 도구는 지도안을 읽지 못한다. 평가기준 도구를 뺀다 (#534)
+    assert _stores(calls[1].kwargs) == [[USER_STORE]]
 
 
 @pytest.mark.asyncio
-async def test_evaluation_falls_back_to_dual_tools_when_pass1_raises():
-    client, _, result = await _ask(
+async def test_evaluation_falls_back_to_user_store_only_when_pass1_raises():
+    client, service, result = await _ask(
         "평가 계획의 보완점은 무엇인가요?",
         "보완점입니다.",
-        pass1_exc=RuntimeError("file search down"),
+        pass1_exc=httpx.ReadTimeout("timed out"),
     )
     calls = client.models.generate_content.call_args_list
     assert len(calls) == 2
-    assert _stores(calls[1].kwargs) == [[USER_STORE], [RUBRIC_STORE]]
+    assert _stores(calls[1].kwargs) == [[USER_STORE]]
     assert "보완점입니다" in result["answer"]
+    assert result["sources"] == []
+    saved = service._save_messages.await_args.kwargs
+    assert saved["citations"]["criteria"] == []
+    assert saved["used_criteria_ids"] == []
 
 
 # --- #206: 출처는 DB 표시명만, 응답·저장 citations에 내부 식별자 없음 ---

@@ -25,6 +25,7 @@ from app.services.file_search_service import FileSearchService
 from app.services.lessonplan_analysis_service import (
     _LESSONPLAN_RETRIEVE_QUERY,
 )
+from app.services.simulation import lessonplan_source
 from app.services.simulation.errors import CODES
 from tests.test_qna_session_title import (
     DOC,
@@ -197,12 +198,48 @@ async def test_qna_transient_error_once_is_retried(ask, stage, error):
 
 
 @pytest.mark.asyncio
-async def test_qna_pass1_exhausted_falls_back_to_dual_tools(ask):
+async def test_qna_pass1_exhausted_falls_back_to_user_store_only(ask):
     response, models, _ = await ask(pass1=[_429(), _429(), _429()])
 
     assert response.status_code == 200, response.text
     assert models.calls == {"pass1": 3, "final": 1}
-    assert len(models.configs["final"].tools) == 2
+    # 이중 도구 폴백은 없앴다 (#534)
+    assert [
+        tool.file_search.file_search_store_names
+        for tool in models.configs["final"].tools
+    ] == [["fileSearchStores/d"]]
+
+
+# --- #534: 저장된 PDF 전문으로 답하는 경로 (1패스 없음) -----------------------
+
+
+@pytest.fixture
+def stored_pdf(monkeypatch):
+    monkeypatch.setattr(
+        lessonplan_source, "extract_text", lambda upload: "성취기준 [5정02-03]"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "errors, status, retry_after",
+    [
+        ([NOT_RETRIED[0]], 504, None),
+        ([_429] * 3, 429, "30"),
+        ([_503] * 3, 503, "30"),
+    ],
+    ids=["504", "429", "503"],
+)
+async def test_qna_stored_pdf_final_failure_is_unchanged_and_saves_nothing(
+    ask, stored_pdf, errors, status, retry_after
+):
+    response, models, _ = await ask(final=[make() for make in errors])
+
+    assert response.status_code == status, response.text
+    assert response.headers.get("retry-after") == retry_after
+    assert models.calls == {"final": len(errors)}
+    assert await _rows(ChatMessage) == []
+    assert await _rows(ChatSession) == []
 
 
 @pytest.mark.asyncio

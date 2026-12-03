@@ -29,6 +29,7 @@ from app.services.lessonplan_analysis_service import (
     _LESSONPLAN_RETRIEVE_QUERY,
 )
 from app.services.prompt_loader_service import PromptLoaderService
+from app.services.simulation import lessonplan_source
 from app.utils.gemini_retry import (
     is_transient_lookup_error,
     retry_on_resource_exhausted,
@@ -399,9 +400,10 @@ class QnAService:
                 file_search=types.FileSearch(**user_file_search_config)
             )
             file_search_tools = [user_tool]
-            # 평가성 질문은 분석 경로(#118)처럼 2-패스: 이중 도구는 모델이
-            # rubric만 검색해 지도안 청크를 놓친다 (#199)
-            lesson_text, pass1_citations = "", None
+            # 평가성 질문은 분석 경로(#518)처럼 저장된 PDF 전문을 넣고 평가기준
+            # 도구만 준다. PDF 를 못 읽을 때만 1패스로 지도안을 검색한다 (#534).
+            # 이중 도구는 모델이 rubric만 검색해 지도안 청크를 놓친다 (#199)
+            lesson_text, pass1_citations, from_pdf = "", None, False
             two_pass = bool(
                 is_evaluation and active_rubric_filter and rubric_store_id
             )
@@ -412,41 +414,56 @@ class QnAService:
                         metadata_filter=active_rubric_filter,
                     )
                 )
+                pdf_text = ""
                 try:
-                    pass1 = await asyncio.to_thread(
-                        retry_on_resource_exhausted()(
-                            self.client.models.generate_content
-                        ),
-                        model=self.qna_model_name,
-                        contents=_LESSONPLAN_RETRIEVE_QUERY,
-                        config=types.GenerateContentConfig(
-                            tools=[user_tool],
-                            temperature=0.2,
-                        ),
-                    )
-                    lesson_text = (pass1.text or "").strip()
-                    if (
-                        pass1.candidates
-                        and pass1.candidates[0].grounding_metadata
-                    ):
-                        pass1_citations = self._extract_citations(
-                            pass1.candidates[0].grounding_metadata
-                        )
-                    logger.info(
-                        "QnA 1패스 지도안 원문 %d자: %.300s",
-                        len(lesson_text),
-                        lesson_text,
-                    )
-                    logger.info(
-                        "QnA 1패스 grounding titles: %s",
-                        _chunk_titles(pass1_citations),
+                    pdf_text = await asyncio.to_thread(
+                        lessonplan_source.extract_text, upload
                     )
                 except Exception as e:
+                    # 잘리거나 읽을 수 없는 PDF 는 파일 없음처럼 1패스로 간다
                     logger.warning(
-                        "QnA 1패스 실패, 이중 도구로 폴백: %s",
-                        safe_error_text(e),
-                        exc_info=safe_exc_info(e),
+                        "QnA 지도안 PDF 읽기 실패: %s", type(e).__name__
                     )
+                logger.info("QnA 지도안 PDF 텍스트 chars=%d", len(pdf_text))
+                from_pdf = bool(pdf_text.strip())
+                if from_pdf:
+                    lesson_text = pdf_text
+                else:
+                    try:
+                        pass1 = await asyncio.to_thread(
+                            retry_on_resource_exhausted()(
+                                self.client.models.generate_content
+                            ),
+                            model=self.qna_model_name,
+                            contents=_LESSONPLAN_RETRIEVE_QUERY,
+                            config=types.GenerateContentConfig(
+                                tools=[user_tool],
+                                temperature=0.2,
+                            ),
+                        )
+                        lesson_text = (pass1.text or "").strip()
+                        if (
+                            pass1.candidates
+                            and pass1.candidates[0].grounding_metadata
+                        ):
+                            pass1_citations = self._extract_citations(
+                                pass1.candidates[0].grounding_metadata
+                            )
+                        logger.info(
+                            "QnA 1패스 지도안 원문 %d자: %.300s",
+                            len(lesson_text),
+                            lesson_text,
+                        )
+                        logger.info(
+                            "QnA 1패스 grounding titles: %s",
+                            _chunk_titles(pass1_citations),
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            "QnA 1패스 실패, 사용자 스토어 도구만으로 답한다: %s",
+                            safe_error_text(e),
+                            exc_info=safe_exc_info(e),
+                        )
                 if lesson_text:
                     contents += (
                         "\n\n**질의 대상 수업 지도안 원문 "
@@ -454,8 +471,7 @@ class QnAService:
                         f"\n---\n{lesson_text}\n---"
                     )
                     file_search_tools = [rubric_tool]
-                else:
-                    file_search_tools.append(rubric_tool)
+                # 원문이 없으면 사용자 스토어 도구만 남는다 (#534)
 
             response = await asyncio.to_thread(
                 retry_on_resource_exhausted()(
@@ -493,8 +509,8 @@ class QnAService:
                     len(pass2_titles),
                     getattr(usage, "tool_use_prompt_token_count", None),
                 )
-                # 평가기준 도구만 준 호출의 청크만 평가기준 것이다.
-                # 이중 도구 폴백의 청크는 어느 스토어 것인지 가를 수 없다 (#527)
+                # 평가기준 도구만 준 호출의 청크만 평가기준 것이다 (#527).
+                # 원문 없이 사용자 스토어 도구로 답한 호출은 평가기준을 내지 않는다
                 if lesson_text and pass2_titles:
                     criteria_metadata = criteria_for_chunk_titles(
                         rubric_candidates, pass2_titles
