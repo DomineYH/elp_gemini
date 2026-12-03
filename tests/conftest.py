@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 from io import BytesIO
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
@@ -55,63 +55,12 @@ def _sim_pictures_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def mock_settings():
-    """Mock Settings (단위 테스트용)"""
-    with patch("app.services.criteria_embedding_service.settings") as mock:
-        mock.GOOGLE_API_KEY = "test-key"
-        mock.FS_CHUNKING_MAX_TOKENS = 1000
-        mock.FS_CHUNKING_OVERLAP_TOKENS = 100
-        mock.FS_UPLOAD_TIMEOUT = 60
-        mock.FS_POLL_INTERVAL = 1
-        yield mock
-
-
-@pytest.fixture
-def mock_genai():
-    """Mock Google Genai (단위 테스트용)"""
-    with patch("app.services.criteria_embedding_service.genai") as mock:
-        yield mock
-
-
-@pytest.fixture
-def mock_genai_client():
-    """Mock Google Genai Client (단위 테스트용)"""
-    client = MagicMock()
-    client.file_search_stores.create.return_value = MagicMock(
-        name="stores/test-store-123"
-    )
-    client.file_search_stores.delete = MagicMock()
-    return client
-
-
-@pytest.fixture
 def mock_store():
     """Mock Vector Store (단위 테스트용)"""
     store = MagicMock()
     store.name = "stores/criteria-1234567890-abcd1234"
     store.display_name = "test-store"
     return store
-
-
-@pytest.fixture
-def mock_operation_complete():
-    """완료된 Operation Mock (단위 테스트용)"""
-    op = MagicMock()
-    op.done = True
-    op.error = None
-    op.name = "operations/test-op-complete"
-    op.response.parent = "stores/vector-123"
-    op.response.document_name = "docs/test-doc"
-    return op
-
-
-@pytest.fixture
-def mock_operation_incomplete():
-    """미완료 Operation Mock (단위 테스트용)"""
-    op = MagicMock()
-    op.done = False
-    op.name = "operations/test-op-incomplete"
-    return op
 
 
 # ===== 통합 테스트 공통 픽스처 =====

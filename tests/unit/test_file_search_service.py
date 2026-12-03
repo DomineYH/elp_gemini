@@ -187,7 +187,6 @@ class TestFileSearchService:
 class TestRouterIntegration:
     """
     Router에서 올바른 키로 접근하는지 통합 테스트
-    (실제 통합 테스트는 tests/integration에서 수행)
     """
 
     def test_router_uses_document_id_key(self):
