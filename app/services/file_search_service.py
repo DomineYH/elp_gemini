@@ -1,6 +1,6 @@
 """
 Google File Search 서비스
-문서 업로드, 인덱싱, RAG 쿼리
+File Search 스토어의 생성·삭제와 문서 업로드·삭제·목록·내려받기·교체
 """
 
 import asyncio

@@ -1,6 +1,6 @@
 """
 평가기준 Vector DB 관리 서비스
-Gemini File Search API를 사용한 평가기준 임베딩 저장 및 검색
+Gemini File Search 스토어에 평가기준 문서를 올리고 지우며, 목록과 활성 문서 필터를 만든다
 """
 
 import asyncio

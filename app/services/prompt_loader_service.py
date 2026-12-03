@@ -97,7 +97,7 @@ class PromptLoaderService:
 
         Args:
             prompt_type: 프롬프트 타입
-                (qna, evaluation, analysis, general)
+                (lesson_analysis, qna, sim_student 등)
             default: 기본값 (없으면 빈 문자열)
 
         Returns:
