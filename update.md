@@ -113,6 +113,54 @@ ls -d data/*.bak-"$TS"   # DB 사본과 (그림이 있으면) 그림 사본이 �
 
 ## 버전별 메모
 
+### QnA `POST /api/qna/sessions`·`/api/qna/sessions/{id}/ask` 삭제 (#542)
+
+화면이 부른 적 없는 QnA 주소 두 개를 지웠습니다. 화면이 쓰는 `POST /api/qna/<문서 id>`와 지난 대화 목록·이력(`GET /api/qna/sessions…`)은 그대로입니다. 설정·DB 변경은 없습니다.
+
+**pull 전에(1단계에서) 두 주소를 쓴 흔적이 있는지 봅니다.** 모두 읽기 전용이고 운영 앱 폴더에서 실행합니다.
+
+```bash
+# 1) DB 흔적. POST /api/qna/sessions 가 성공하면 document_id 가 빈 세션이 남는다.
+python - <<'EOF'
+import sqlite3
+c = sqlite3.connect("file:data/app.db?mode=ro", uri=True)
+print(c.execute("SELECT COUNT(*), MIN(created_at), MAX(created_at) FROM chat_sessions WHERE document_id IS NULL").fetchone())
+for row in c.execute("SELECT s.id, s.user_id, s.created_at, s.title, COUNT(m.id) FROM chat_sessions s LEFT JOIN chat_messages m ON m.session_id = s.id WHERE s.document_id IS NULL GROUP BY s.id ORDER BY s.created_at DESC LIMIT 20"):
+    print(row)   # 세션 id, 사용자 id, 만든 시각, 제목, 메시지 수
+# 문서 id 가 sessions 로 시작하는 세션: 건수, 사용자 id 목록
+print(c.execute("SELECT COUNT(*), GROUP_CONCAT(DISTINCT user_id) FROM chat_sessions WHERE document_id = 'sessions' OR document_id LIKE 'sessions/%'").fetchone())
+EOF
+# 2) 접근 로그: 주소·상태 코드별 건수
+P='"POST /api/qna/sessions(/[^/ ?]+/ask)?[ ?]'
+zgrep -hE "$P" /var/log/nginx/access.log* | awk '{sub(/\?.*/,"",$7); sub(/sessions\/[^\/]+\/ask/,"sessions/{id}/ask",$7); print $7, $9}' | sort | uniq -c
+# 호출자별 건수: 건수, 상태 코드, IP, User-Agent
+zgrep -hE "$P" /var/log/nginx/access.log* | awk -F'"' '{split($1,a," "); split($3,s," "); print s[1], a[1], $6}' | sort | uniq -c | sort -rn
+# 최근 일치 원문 20줄
+zgrep -hE "$P" /var/log/nginx/access.log* | LC_ALL=C sort -s -t ' ' -k4.9,4.12n -k4.5,4.7M -k4.2,4.3n -k4.14,4.21 | tail -n 20
+# 3) 앱 로그(uvicorn 출력을 받는 곳): 두 주소의 핸들러만 찍던 줄의 수
+journalctl -u <서비스 이름> --no-pager | grep -cE 'QnA 세션 생성: session_id=|QnA 질문 처리: session_id=|QnA 세션 생성 실패|QnA 질문 처리 (실패|일시 실패|타임아웃)'
+```
+
+읽는 법:
+
+- 1이 `(0, None, None)`이면 이 DB가 생긴 뒤로 `POST /api/qna/sessions`가 성공한 적이 없습니다(그 뒤 지워진 세션은 제외). 로그 보존 기간보다 긴 기간을 덮는 가장 확실한 답입니다. 0이 아니면 만든 시각과 사용자 id로 누구인지 봅니다. 메시지 수가 0보다 크면 `/ask`도 쓴 것입니다. 2026-10-21(#175) 전에 만든 행은 옛 코드가 남긴 것일 수 있으므로 시각을 같이 봅니다. `DATABASE_URL`이 `data/app.db`가 아니면 경로를 그것으로 바꿉니다.
+- 1의 마지막 줄은 `(0, None)`이어야 합니다. 0이 아니면 누군가 옛 주소를 `POST /api/qna/<문서 id>`의 `:path`로 흘려 보내 `document_id`가 `sessions…`인 세션을 만든 것입니다. 함께 나온 사용자 id를 보고 다른 흔적과 같이 pull 을 멈춥니다.
+- 2는 상태 코드로 읽습니다. 화면이 쓰는 `GET /api/qna/sessions…`와 `POST /api/qna/fileSearchStores/…`는 이 명령에 잡히지 않습니다. 업데이트 뒤에는 모두 404·422·401이 되므로 pull 전의 줄만 봅니다.
+
+  | 상태 코드 | 뜻 |
+  |---|---|
+  | 201(`/sessions`), 200(`/ask`) | 실제로 쓴 것입니다 |
+  | 404·422·429·500·503·504 | 로그인한 사람이 쓰려다 실패한 것입니다. 쓴 것과 같게 봅니다 |
+  | 401 | 로그인 없이 온 요청입니다. 사용이 아닙니다 |
+- `/ask`만 부르는 호출자는 1로는 구분되지 않습니다(화면이 만든 세션에 질문하면 화면과 같은 흔적이 남습니다). 그 경우는 2와 3으로만 보입니다.
+- 3은 0이어야 합니다. uvicorn 출력을 파일로 받으면 `journalctl …` 대신 그 파일에 같은 `grep -cE`를 씁니다.
+- **1·2·3 어디에도 쓴 흔적이 없으면 pull 합니다. 쓴 흔적(1의 `document_id`가 빈 세션이나 `sessions…`인 세션, 2의 표 첫 두 줄, 3의 0이 아닌 수)이 하나라도 있으면 pull 하지 말고 멈춥니다.** 둘째 명령의 IP·User-Agent와 셋째 명령의 원문으로 호출자를 찾은 뒤, 지울지 다시 정합니다(#542).
+- 로그 경로·형식·읽기 권한은 아래 `/api/evaluations` 메모의 "로그 경로가 다르면 바꿉니다" 줄과 같습니다.
+
+**업데이트 뒤:** 두 주소는 로그인한 요청에 404 "지원하지 않는 주소입니다."로 답합니다(`POST /api/qna/sessions/…`로 시작하는 다른 주소도 같습니다). 옛 세션 생성 본문(`lessonplan_filename`)은 422, 로그인 없는 요청은 401입니다. 대시보드의 질문·답변과 지난 대화는 그대로입니다. `document_id`가 빈 세션이 있었다면 지난 대화 목록과 이력에는 계속 보이지만 이어서 질문할 수는 없습니다.
+
+**되돌리기:** 코드만 되돌리면 됩니다.
+
 ### `/api/evaluations` 삭제 (#530)
 
 화면에서 부르는 곳이 없던 평가 경로와 그 전용 코드를 지웠습니다. 설정·DB 변경은 없습니다. `.env`의 `GEMINI_EVAL_MODEL`은 지도안 분석이 계속 쓰므로 그대로 둡니다.
