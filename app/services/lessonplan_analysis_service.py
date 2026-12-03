@@ -129,6 +129,9 @@ def _close_dangling_bold(text: str) -> str:
     )
 
 
+# 살균이 바꾸지 않는 ASCII 줄. 모델 출력에 있으면 쓰지 않는다 (#528)
+_REFS_MARKER = "@@FILE-SEARCH-REFS@@"
+
 _MD_NAME_INLINE = re.compile(r"([\\`*\[\]<>&#~!|:@])")
 
 
@@ -881,6 +884,27 @@ class LessonPlanAnalysisService:
                         + report[match.end() :]
                     )
 
+            should_render_refs = (
+                criteria_aliases is not None
+                or lessonplan_original_filename is not None
+            )
+            refs_pattern = (
+                r"(###\s*(?:[^\n]*?)?File Search 참고 문서\s*\n)"
+                r"(.*?)(\n###|\Z)"
+            )
+            # 모델 목록의 짝 없는 ** 가 뒤 절과 묶이지 않게 살균 전에 표식으로 뺀다 (#528)
+            refs_marked = False
+            if should_render_refs and _REFS_MARKER not in report:
+                refs_match = re.search(refs_pattern, report, flags=re.DOTALL)
+                if refs_match:
+                    report = (
+                        report[: refs_match.start()]
+                        + f"{refs_match.group(1)}{_REFS_MARKER}\n"
+                        + refs_match.group(3)
+                        + report[refs_match.end() :]
+                    )
+                    refs_marked = True
+
             # 살균보다 먼저 닫아야 짝 없는 ** 가 다음 줄의 ** 와 묶이지 않는다 (#441)
             report = _close_dangling_bold(report)
 
@@ -891,21 +915,16 @@ class LessonPlanAnalysisService:
             # 3) "File Search 참고 문서" 섹션을 서버 렌더로 교체
             #    (인자 제공 시). 섹션이 없으면 보고서 끝에 부착.
             # 이름은 서버가 만든 글이라 살균 뒤에 붙인다 (#528)
-            should_render_refs = (
-                criteria_aliases is not None
-                or lessonplan_original_filename is not None
-            )
             if should_render_refs:
                 body = self._render_file_search_references_section(
                     criteria_aliases=criteria_aliases or [],
                     lessonplan_original_filename=(lessonplan_original_filename),
                 )
-                refs_pattern = (
-                    r"(###\s*(?:[^\n]*?)?File Search 참고 문서\s*\n)"
-                    r"(.*?)(\n###|\Z)"
-                )
-                refs_match = re.search(refs_pattern, report, flags=re.DOTALL)
-                if refs_match:
+                if refs_marked:
+                    report = report.replace(_REFS_MARKER, body, 1)
+                elif refs_match := re.search(
+                    refs_pattern, report, flags=re.DOTALL
+                ):
                     header = refs_match.group(1)
                     next_section = refs_match.group(3)
                     new_section = f"{header}{body}\n{next_section}"

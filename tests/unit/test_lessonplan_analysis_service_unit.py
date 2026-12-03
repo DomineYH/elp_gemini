@@ -840,6 +840,50 @@ class TestLessonPlanAnalysisService:
             "### 다음 절\n끝\n"
         )
 
+    def test_post_process_unbalanced_bold_in_model_refs_keeps_next(
+        self, service
+    ):
+        """#528: 모델 목록의 짝 없는 ** 가 뒤 절을 지우지 않는다."""
+        raw = (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 평가기준.pdf **\n"
+            "### 다음 절\n"
+            "**보존 제목**\n"
+            "보존할 문장\n"
+        )
+
+        processed = service._post_process_report(
+            raw,
+            criteria_aliases=["기준.pdf"],
+            lessonplan_original_filename="수업안.pdf",
+        )
+
+        assert processed == (
+            "## 참고한 평가 기준\n\n"
+            "### File Search 참고 문서\n"
+            "- 기준.pdf\n- 수업안.pdf\n\n"
+            "### 다음 절\n"
+            "**보존 제목**\n"
+            "보존할 문장\n"
+        )
+
+    def test_post_process_marker_in_model_output_falls_back(self, service):
+        """#528: 표식 글자가 본문에 있으면 살균 뒤 교체로 돌아간다."""
+        raw = (
+            "## 종합 평가\n@@FILE-SEARCH-REFS@@\n\n"
+            "### File Search 참고 문서\n- 모델이 쓴 줄\n"
+        )
+
+        processed = service._post_process_report(
+            raw, criteria_aliases=["기준.pdf"]
+        )
+
+        assert processed == (
+            "## 종합 평가\n@@FILE-SEARCH-REFS@@\n\n"
+            "### File Search 참고 문서\n- 기준.pdf\n"
+        )
+
     def test_post_process_renders_placeholder_without_names(self, service):
         """이름이 하나도 없으면 지금처럼 자리표시 문구를 적는다."""
         processed = service._post_process_report("## a\n", criteria_aliases=[])
