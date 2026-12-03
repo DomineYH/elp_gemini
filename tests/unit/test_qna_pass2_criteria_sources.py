@@ -28,7 +28,7 @@ from app.services.file_search_service import FileSearchService
 from app.services.lessonplan_analysis_service import (
     _LESSONPLAN_RETRIEVE_QUERY,
 )
-from app.services.qna_service import QnAService
+from app.services.qna_service import QnAService, citation_source_titles
 from app.services.simulation import lessonplan_source
 
 USER_STORE, RUBRIC_STORE = "fileSearchStores/user", "fileSearchStores/rubric"
@@ -565,6 +565,40 @@ async def test_stored_pdf_text_is_one_call_with_the_criteria_tool(
         for line in _service_log(caplog, logging.INFO)
         if line.startswith("QnA 지도안 PDF")
     ] == [f"QnA 지도안 PDF 텍스트 chars={len(PDF_TEXT)}"]
+
+
+async def test_stored_pdf_answer_without_chunks_lists_the_lesson_plan(
+    qna, stored_pdf
+):
+    await qna.add_criteria(C1)
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert result["sources"] == [PLAN_TITLE]
+    assert result["citations"] is None
+    assert _saved_criteria(saved) == ([], [])
+    # 히스토리 조회(routers/qna.py)는 저장된 citations 로 출처를 만든다
+    assert citation_source_titles(saved.citations, PLAN_TITLE) == [PLAN_TITLE]
+
+
+async def test_stored_pdf_answer_with_criteria_chunks_names_both(
+    qna, stored_pdf
+):
+    cid = await qna.add_criteria(C1)
+    qna.fake.final = _response("답변", ["1_.pdf"])
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert qna.fake.stages() == ["final"]
+    assert result["sources"] == [C1, PLAN_TITLE]
+    assert _saved_criteria(saved) == (
+        [{"id": cid, "title": C1, "type": "criteria"}],
+        [cid],
+    )
+    assert citation_source_titles(saved.citations, PLAN_TITLE) == [
+        C1,
+        PLAN_TITLE,
+    ]
 
 
 @pytest.mark.parametrize(

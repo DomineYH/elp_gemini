@@ -77,3 +77,15 @@ def test_malformed_citation_shapes_are_skipped():
     ]
     citations = {"documents": _documents("lesson.pdf"), "criteria": criteria}
     assert citation_source_titles(citations, "a.pdf") == ["평가기준", "a.pdf"]
+
+
+def test_pdf_text_mark_lists_the_lesson_plan_without_chunks():
+    """PDF 전문으로 답한 답변은 근거 청크가 없어도 지도안이 출처다 (#534)"""
+    citations = {"documents": {}, "criteria": [], "lesson_plan_pdf_text": True}
+    assert citation_source_titles(citations, "lesson.pdf") == ["lesson.pdf"]
+    assert citation_source_titles(citations, None) == []
+    citations["criteria"] = [{"id": 1, "title": "평가기준"}]
+    assert citation_source_titles(citations, "lesson.pdf") == [
+        "평가기준",
+        "lesson.pdf",
+    ]

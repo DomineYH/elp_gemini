@@ -221,6 +221,34 @@ def stored_pdf(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_qna_stored_pdf_answer_lists_plan_in_response_and_history(
+    ask, stored_pdf, user
+):
+    response, models, _ = await ask()
+
+    assert response.status_code == 200, response.text
+    assert models.calls == {"final": 1}
+    # 근거 청크가 없어도 참고 문서에 지도안 제목이 나온다
+    assert response.json()["sources"] == ["plan.pdf"]
+
+    test_app = FastAPI()
+    test_app.include_router(qna.router)
+    test_app.dependency_overrides[get_db] = override_get_db
+    test_app.dependency_overrides[get_current_user] = lambda: user
+    async with AsyncClient(
+        transport=ASGITransport(app=test_app), base_url="http://testserver"
+    ) as client:
+        history = await client.get(
+            f"/api/qna/sessions/{response.json()['session_id']}/history"
+        )
+    assert history.status_code == 200, history.text
+    assert [m["sources"] for m in history.json()["messages"]] == [
+        [],
+        ["plan.pdf"],
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "errors, status, retry_after",
     [

@@ -118,6 +118,10 @@ def _drop_internal_keys(value: Any) -> Any:
     return value
 
 
+# 저장 citations 의 표시: 저장된 지도안 PDF 전문을 넣어 답했다 (#534)
+_PDF_TEXT_KEY = "lesson_plan_pdf_text"
+
+
 def citation_source_titles(
     citations: Any, document_title: Optional[str]
 ) -> list[str]:
@@ -134,7 +138,10 @@ def citation_source_titles(
         if isinstance(c, dict)
     ]
     documents = citations.get("documents")
-    if isinstance(documents, dict) and documents.get("grounding_chunks"):
+    # PDF 전문으로 답한 평가성 답변은 청크가 없어도 지도안이 근거다 (#534)
+    if citations.get(_PDF_TEXT_KEY) or (
+        isinstance(documents, dict) and documents.get("grounding_chunks")
+    ):
         titles.append(document_title)
     return list(dict.fromkeys(t for t in titles if isinstance(t, str) and t))
 
@@ -541,6 +548,8 @@ class QnAService:
             extended_citations = self._extend_citations(
                 citations, criteria_metadata
             )
+            if from_pdf:
+                extended_citations[_PDF_TEXT_KEY] = True
 
             latency_ms = int((time.time() - start_time) * 1000)
 
