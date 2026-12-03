@@ -28,26 +28,26 @@ async def criteria_sync_notice(
 
 
 async def criteria_for_chunk_titles(
-    db: AsyncSession, chunk_titles: list
+    db: AsyncSession, chunk_titles: list, stable_ids: list[str]
 ) -> list[dict[str, Any]]:
-    """평가기준 도구만 준 호출의 근거 청크 제목 → 활성 평가기준 [{id, title}] (#527).
+    """평가기준 도구만 준 호출의 근거 청크 제목 → 검색한 평가기준 [{id, title}] (#527).
 
     청크에는 stable_id가 없고 제목은 업로드 때 ASCII로 바뀐 파일명이다.
-    검색은 활성 기준으로만 걸러지므로 청크는 모두 활성 기준의 것이다:
-    그 이름이 청크 제목과 같은 기준을, 같은 것이 없으면 활성 기준 전부를 돌려준다.
+    후보는 그 호출의 필터에 든 stable_id의 기준뿐이다 (호출 뒤 DB 상태와 무관):
+    그 이름이 청크 제목과 같은 기준을, 같은 것이 없으면 후보 전부를 돌려준다.
     """
-    if not chunk_titles:
+    if not chunk_titles or not stable_ids:
         return []
     result = await db.execute(
         select(Criteria)
-        .where(Criteria.status == "active")
+        .where(Criteria.stable_id.in_(stable_ids))
         .order_by(Criteria.id)
     )
-    active = list(result.scalars().all())
+    searched = list(result.scalars().all())
     matched = [
-        c for c in active if _sanitize_display_name(c.title) in chunk_titles
+        c for c in searched if _sanitize_display_name(c.title) in chunk_titles
     ]
     return [
         {"id": c.id, "title": c.display_alias or c.title}
-        for c in matched or active
+        for c in matched or searched
     ]

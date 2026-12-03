@@ -487,7 +487,11 @@ class QnAService:
                 # 이중 도구 폴백의 청크는 어느 스토어 것인지 가를 수 없다 (#527)
                 if lesson_text and pass2_titles:
                     criteria_metadata = await criteria_for_chunk_titles(
-                        self.db, pass2_titles
+                        self.db,
+                        pass2_titles,
+                        CriteriaVectorService.stable_ids_in_filter(
+                            active_rubric_filter
+                        ),
                     )
             # 1패스 청크는 뒤에 붙인다: 앞에 넣으면 grounding_supports
             # 의 chunk 인덱스가 어긋난다

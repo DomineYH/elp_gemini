@@ -5,6 +5,7 @@ Gemini File Search API를 사용한 평가기준 임베딩 저장 및 검색
 
 import asyncio
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 from app.config import settings
@@ -23,6 +24,14 @@ def _string_list_metadata(key: str, value: str) -> dict:
         for i in range(0, len(value), _MANIFEST_PAYLOAD_CHUNK_SIZE)
     ] or [""]
     return {"key": key, "string_list_value": {"values": chunks}}
+
+
+def _eq(sid: str) -> str:
+    escaped = sid.replace("\\", "\\\\").replace('"', '\\"')
+    return f'stable_id="{escaped}"'
+
+
+_EQ_RE = re.compile(r'stable_id="((?:[^"\\]|\\.)*)"')
 
 
 class CriteriaVectorService:
@@ -187,15 +196,19 @@ class CriteriaVectorService:
         if not active_stable_ids:
             return None
 
-        def _eq(sid: str) -> str:
-            escaped = sid.replace("\\", "\\\\").replace('"', '\\"')
-            return f'stable_id="{escaped}"'
-
         if len(active_stable_ids) == 1:
             return _eq(active_stable_ids[0])
 
         joined = " OR ".join(_eq(sid) for sid in active_stable_ids)
         return f"({joined})"
+
+    @staticmethod
+    def stable_ids_in_filter(metadata_filter: Optional[str]) -> list[str]:
+        """active_stable_id_filter가 만든 필터 → stable_id 목록 (역변환, #527)."""
+        return [
+            re.sub(r"\\(.)", r"\1", m)
+            for m in _EQ_RE.findall(metadata_filter or "")
+        ]
 
     @staticmethod
     async def _get_active_stable_ids(

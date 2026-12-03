@@ -1,5 +1,6 @@
 """QnA는 사전 검색 없이 답하고, 참고 문서의 평가기준 이름은 2패스 근거 청크에서만 낸다 (#527, #521)"""
 
+import asyncio
 import json
 import logging
 from types import SimpleNamespace
@@ -7,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -68,6 +69,7 @@ class _FakeGenai:
         self.calls = []
         self.lesson_text = "평가 계획: 관찰 평가(상·중·하)"
         self.final = _response("답변")
+        self.on_final = None  # 2패스 응답 전에 부르는 훅 (워커 스레드)
         self.models = SimpleNamespace(generate_content=self._generate)
         self.file_search_stores = SimpleNamespace(
             list=lambda **kwargs: [
@@ -84,6 +86,8 @@ class _FakeGenai:
             response = _response(self.lesson_text, [PLAN_TITLE])
         elif config.system_instruction:
             stage, response = "final", self.final
+            if self.on_final:
+                self.on_final()
         else:
             # 질문 문장만 평가기준 스토어에 보내는 사전 검색 (#527 에서 없앴다)
             stage = "presearch"
@@ -141,13 +145,22 @@ async def qna(monkeypatch):
     # 사전 검색이 되살아나면 실제 호출 대신 이 대역으로 들어와 세어진다
     monkeypatch.setattr(FileSearchService, "_client", fake)
     active_filter = AsyncMock(return_value=ACTIVE_FILTER)
+    searched = []  # alias_map 의 활성 stable_id: 2패스 필터에 든다
 
     async def add_criteria(title, alias=None, status="active"):
         async with maker() as db:
+            sid = f"SID{await db.scalar(select(func.count(Criteria.id))) + 1}"
+            if status == "active":
+                searched.append(sid)
+                eqs = [f'stable_id="{s}"' for s in searched]
+                active_filter.return_value = (
+                    eqs[0] if len(eqs) == 1 else f"({' OR '.join(eqs)})"
+                )
             row = Criteria(
                 title=title,
                 display_alias=alias,
                 status=status,
+                stable_id=sid,
                 file_size=1,
                 file_path=f"/srv/criteria/{title}",
                 uploaded_by="admin",
@@ -155,6 +168,11 @@ async def qna(monkeypatch):
             db.add(row)
             await db.commit()
             return row.id
+
+    async def set_status(cid, status):
+        async with maker() as db:
+            (await db.get(Criteria, cid)).status = status
+            await db.commit()
 
     async def set_sync_state(value):
         async with maker() as db:
@@ -206,6 +224,7 @@ async def qna(monkeypatch):
         ask=ask,
         fake=fake,
         add_criteria=add_criteria,
+        set_status=set_status,
         set_sync_state=set_sync_state,
         active_filter=active_filter,
     )
@@ -381,3 +400,43 @@ async def test_pass2_log_line_has_chunk_count_and_tool_tokens(
         if r.getMessage().startswith("QnA 2패스")
     ]
     assert lines == [expected]
+
+
+def _during_pass2(coro_fn):
+    """2패스 호출(워커 스레드) 도중 이벤트 루프에서 DB를 바꾼다."""
+    loop = asyncio.get_running_loop()
+    return lambda: asyncio.run_coroutine_threadsafe(coro_fn(), loop).result()
+
+
+async def test_criterion_activated_during_pass2_is_not_named(qna):
+    cid = await qna.add_criteria(C1)
+    twin = await qna.add_criteria(C1_TWIN, status="uploaded")
+    qna.fake.final = _response("답변", ["1_.pdf"])
+    # 필터(SID1)를 만든 뒤, 응답 전에 관리자가 같은 이름이 되는 기준을 활성화한다
+    qna.fake.on_final = _during_pass2(lambda: qna.set_status(twin, "active"))
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert qna.fake.final_call().config.tools[
+        0
+    ].file_search.metadata_filter == ('stable_id="SID1"')
+    assert result["sources"] == [C1, PLAN_TITLE]
+    assert _saved_criteria(saved) == (
+        [{"id": cid, "title": C1, "type": "criteria"}],
+        [cid],
+    )
+
+
+async def test_criterion_archived_during_pass2_is_still_named(qna):
+    cid = await qna.add_criteria(C1)
+    qna.fake.final = _response("답변", ["1_.pdf"])
+    # 검색한 기준은 응답 전에 비활성으로 바뀌어도 그 답변의 근거다
+    qna.fake.on_final = _during_pass2(lambda: qna.set_status(cid, "archived"))
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert result["sources"] == [C1, PLAN_TITLE]
+    assert _saved_criteria(saved) == (
+        [{"id": cid, "title": C1, "type": "criteria"}],
+        [cid],
+    )
