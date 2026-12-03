@@ -1276,7 +1276,10 @@ async def test_qna_failure_service_logs_hide_sdk_text(env465, caplog):
         if r.name.startswith("app.services.") and r.levelno >= logging.WARNING
     )
     assert "sensitive-marker" not in service_text
-    assert "QnA 1패스 실패, 이중 도구로 폴백: ClientError 403" in service_text
+    assert (
+        "QnA 1패스 실패, 사용자 스토어 도구만으로 답한다: ClientError 403"
+        in service_text
+    )
     errors = {
         r.name.removeprefix("app.services."): logging.Formatter().format(r)
         for r in caplog.records

@@ -28,7 +28,8 @@ from app.services.file_search_service import FileSearchService
 from app.services.lessonplan_analysis_service import (
     _LESSONPLAN_RETRIEVE_QUERY,
 )
-from app.services.qna_service import QnAService
+from app.services.qna_service import QnAService, citation_source_titles
+from app.services.simulation import lessonplan_source
 
 USER_STORE, RUBRIC_STORE = "fileSearchStores/user", "fileSearchStores/rubric"
 ACTIVE_FILTER = 'stable_id="SID1"'
@@ -342,14 +343,17 @@ async def test_no_pass2_chunks_lists_only_the_lesson_plan(qna, usage):
     assert _saved_criteria(saved) == ([], [])
 
 
-async def test_dual_tool_fallback_names_no_criteria(qna):
+async def test_pass1_empty_fallback_uses_user_store_only_and_names_no_criteria(
+    qna,
+):
     await qna.add_criteria(C1)
     qna.fake.lesson_text = ""
     qna.fake.final = _response("답변", ["1_.pdf"])
 
     result, saved = await qna.ask(Q_EVAL)
 
-    assert _stores(qna.fake.final_call()) == [[USER_STORE], [RUBRIC_STORE]]
+    assert qna.fake.stages() == ["pass1", "final"]
+    assert _stores(qna.fake.final_call()) == [[USER_STORE]]
     assert result["sources"] == [PLAN_TITLE]
     assert _saved_criteria(saved) == ([], [])
 
@@ -495,3 +499,156 @@ async def test_criterion_renamed_during_pass2_keeps_snapshot_name(qna, changes):
         [{"id": cid, "title": "초등 정보 교육과정", "type": "criteria"}],
         [cid],
     )
+
+
+# --- #534: 평가성 질문은 저장된 PDF 전문을 넣고 1패스를 건너뛴다 -------------
+
+# 앞뒤 공백도 그대로 넣는다 (분석 경로 #518 과 같은 글자 수)
+PDF_TEXT = (
+    " \n성취기준 [5정02-03] [5정04-02] [6사01-05]\n"
+    "학습목표 공공데이터로 인구 변화를 설명할 수 있다.\n"
+)
+PLAN_BLOCK = (
+    "\n\n**질의 대상 수업 지도안 원문 "
+    "(답변 근거는 반드시 여기서 찾으세요):**"
+    "\n---\n{}\n---"
+)
+
+
+@pytest.fixture
+def stored_pdf(monkeypatch):
+    """저장된 PDF 읽기 대역. text 가 예외면 던진다."""
+    state = SimpleNamespace(text=PDF_TEXT, filenames=[], on_loop=[])
+
+    def extract_text(upload):
+        state.filenames.append(upload.filename)
+        try:
+            asyncio.get_running_loop()
+            state.on_loop.append(True)
+        except RuntimeError:
+            state.on_loop.append(False)
+        if isinstance(state.text, Exception):
+            raise state.text
+        return state.text
+
+    monkeypatch.setattr(lessonplan_source, "extract_text", extract_text)
+    return state
+
+
+def _service_log(caplog, level):
+    return [
+        logging.Formatter().format(r)
+        for r in caplog.records
+        if r.name == "app.services.qna_service" and r.levelno >= level
+    ]
+
+
+async def test_stored_pdf_text_is_one_call_with_the_criteria_tool(
+    qna, stored_pdf, caplog
+):
+    await qna.add_criteria(C1)
+
+    with caplog.at_level(logging.INFO, logger="app.services.qna_service"):
+        await qna.ask(Q_EVAL)
+
+    assert qna.fake.stages() == ["final"]
+    final = qna.fake.final_call()
+    assert _stores(final) == [[RUBRIC_STORE]]
+    assert final.config.tools[0].file_search.metadata_filter == ACTIVE_FILTER
+    assert final.contents.endswith(
+        f"\n\n**질문:** {Q_EVAL}" + PLAN_BLOCK.format(PDF_TEXT)
+    )
+    assert stored_pdf.filenames == ["plan.pdf"]
+    assert stored_pdf.on_loop == [False]  # asyncio.to_thread
+    assert [
+        line
+        for line in _service_log(caplog, logging.INFO)
+        if line.startswith("QnA 지도안 PDF")
+    ] == [f"QnA 지도안 PDF 텍스트 chars={len(PDF_TEXT)}"]
+
+
+async def test_stored_pdf_answer_without_chunks_lists_the_lesson_plan(
+    qna, stored_pdf
+):
+    await qna.add_criteria(C1)
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert result["sources"] == [PLAN_TITLE]
+    assert result["citations"] is None
+    assert _saved_criteria(saved) == ([], [])
+    # 히스토리 조회(routers/qna.py)는 저장된 citations 로 출처를 만든다
+    assert citation_source_titles(saved.citations, PLAN_TITLE) == [PLAN_TITLE]
+
+
+async def test_stored_pdf_answer_with_criteria_chunks_names_both(
+    qna, stored_pdf
+):
+    cid = await qna.add_criteria(C1)
+    qna.fake.final = _response("답변", ["1_.pdf"])
+
+    result, saved = await qna.ask(Q_EVAL)
+
+    assert qna.fake.stages() == ["final"]
+    assert result["sources"] == [C1, PLAN_TITLE]
+    assert _saved_criteria(saved) == (
+        [{"id": cid, "title": C1, "type": "criteria"}],
+        [cid],
+    )
+    assert citation_source_titles(saved.citations, PLAN_TITLE) == [
+        C1,
+        PLAN_TITLE,
+    ]
+
+
+@pytest.mark.parametrize(
+    "text, warnings",
+    [
+        ("", []),
+        ("\n \n", []),
+        (
+            RuntimeError("sensitive-marker"),
+            ["QnA 지도안 PDF 읽기 실패: RuntimeError"],
+        ),
+    ],
+    ids=["no-file", "blank", "raises"],
+)
+async def test_unreadable_pdf_uses_pass1_as_before(
+    qna, stored_pdf, caplog, text, warnings
+):
+    await qna.add_criteria(C1)
+    stored_pdf.text = text
+
+    with caplog.at_level(logging.INFO, logger="app.services.qna_service"):
+        result, saved = await qna.ask(Q_EVAL)
+
+    assert qna.fake.stages() == ["pass1", "final"]
+    final = qna.fake.final_call()
+    assert _stores(final) == [[RUBRIC_STORE]]
+    assert final.contents.endswith(PLAN_BLOCK.format(qna.fake.lesson_text))
+    assert result["sources"] == [PLAN_TITLE]  # 1패스 청크
+    assert set(saved.citations) == {"documents", "criteria"}
+    # 읽기 실패는 예외 종류만 한 줄 남긴다 (traceback 없음)
+    assert _service_log(caplog, logging.WARNING) == warnings
+
+
+@pytest.mark.parametrize(
+    "question, sync_state",
+    [(Q_PLAIN, "ok"), (Q_EVAL, "needs_resync")],
+    ids=["plain", "criteria-notice"],
+)
+async def test_pdf_is_not_read_when_the_criteria_tool_is_not_used(
+    qna, stored_pdf, question, sync_state
+):
+    await qna.add_criteria(C1)
+    await qna.set_sync_state(sync_state)
+
+    result, saved = await qna.ask(question)
+
+    assert stored_pdf.filenames == []
+    assert qna.fake.stages() == ["final"]
+    final = qna.fake.final_call()
+    assert _stores(final) == [[USER_STORE]]
+    assert "질의 대상 수업 지도안 원문" not in final.contents
+    assert result["sources"] == []
+    assert set(saved.citations) == {"documents", "criteria"}
