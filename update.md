@@ -126,7 +126,7 @@ ls -d data/*.bak-"$TS"   # DB 사본과 (그림이 있으면) 그림 사본이 �
   # 호출자별 건수: 건수, 상태 코드, IP, User-Agent
   zgrep -hE '"(GET|POST) /(api/evaluations|eval/)' /var/log/nginx/access.log* | awk -F'"' '{split($1,a," "); split($3,s," "); print s[1], a[1], $6}' | sort | uniq -c | sort -rn
   # 최근 일치 원문 20줄
-  ls -tr /var/log/nginx/access.log* | xargs -r zgrep -hE '"(GET|POST) /(api/evaluations|eval/)' | tail -n 20
+  zgrep -hE '"(GET|POST) /(api/evaluations|eval/)' /var/log/nginx/access.log* | LC_ALL=C sort -s -t ' ' -k4.9,4.12n -k4.5,4.7M -k4.2,4.3n -k4.14,4.21 | tail -n 20
   ```
   - `data/analys`가 있으면 안의 `.md`를 한 번 본 뒤 폴더째 지웁니다(`rm -r data/analys`). 새 코드는 이 폴더를 읽지도 만들지도 않습니다. git이 무시하는 폴더가 아니라서 남아 있으면 `git status`에 추적 안 하는 파일로 보입니다.
   - 접근 로그는 상태 코드로 읽습니다. 업데이트 뒤에는 모두 404가 되므로 pull 전의 줄만 봅니다.
@@ -138,7 +138,7 @@ ls -d data/*.bak-"$TS"   # DB 사본과 (그림이 있으면) 그림 사본이 �
     | 401·302 | 로그인 없이 온 요청입니다. 사용이 아닙니다 |
     | `/eval/…`의 404, 405 | 원래 없던 주소입니다. 사용이 아닙니다 |
   - 위 두 줄에 해당하는 것이 있으면 둘째 명령에서 IP와 User-Agent를, 셋째 명령의 원문에서 시각과 주소를 대조해 누구인지 찾습니다. 성공한 호출은 `data/analys/<사용자 id>/` 폴더로도 남습니다. 업데이트 뒤에는 404가 되므로 대시보드의 지도안 분석을 쓰도록 알립니다.
-  - 로그 경로가 다르면 바꿉니다. 명령은 nginx 기본(combined) 형식 기준입니다. 읽기 권한이 없으면 `sudo`로 실행합니다.
+  - 로그 경로가 다르면 바꿉니다. 명령은 nginx 기본(combined) 형식 기준이고, 셋째 명령은 요청 시각(`[02/Dec/2026:10:11:12 +0900]`)으로 정렬하므로 서버의 로그가 한 시간대로 적혀 있어야 합니다(시간대 부분은 비교하지 않습니다). 읽기 권한이 없으면 각 명령 맨 앞의 `zgrep`을 `sudo zgrep`으로 바꿉니다. `sudo`는 바로 뒤 명령에만 적용되며, 파이프 뒤의 `awk`·`sort`에는 필요 없습니다.
 - **`prompt/prompt.md`가 바뀝니다**(`## evaluation` 절 삭제). 관리자 프롬프트 화면에서 프롬프트를 고친 적이 있으면 1-1의 `git status`에 이 파일이 수정으로 나오고 pull이 멈춥니다. 고친 내용을 어떻게 할지 먼저 정합니다.
 - **업데이트 뒤:** 관리자 프롬프트 화면에 "평가" 카드가 없고 나머지 유형은 그대로입니다.
 - **되돌리기:** 코드만 되돌리면 됩니다. 지운 `data/analys`는 되돌아오지 않습니다.
