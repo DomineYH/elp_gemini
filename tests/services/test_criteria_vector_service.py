@@ -153,3 +153,22 @@ async def test_filter_tiebreak_by_sid_desc_when_same_activated_at():
 
     # reverse=True → sid_b (higher) comes first when activated_at ties
     assert result == '(stable_id="sid_b" OR stable_id="sid_a")'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sids",
+    [[], ["sid_a"], ["sid_b", "sid_a"], ['sid_"q', "sid_\\b"]],
+    ids=["zero", "one", "two", "escaped"],
+)
+async def test_stable_ids_in_filter_inverts_active_filter(sids):
+    with patch.object(
+        CriteriaVectorService,
+        "_get_active_stable_ids",
+        AsyncMock(return_value=sids),
+    ):
+        built = await CriteriaVectorService.active_stable_id_filter(
+            client=MagicMock(), store_display_name="rubric-store"
+        )
+
+    assert CriteriaVectorService.stable_ids_in_filter(built) == sids

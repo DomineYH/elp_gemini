@@ -110,7 +110,7 @@ async def _ask(
     lesson_text=None,
     pass2_title=None,
     pass1_exc=None,
-    criteria_result=None,
+    active_criteria=(),
 ):
     db = AsyncMock()
     # 색인된 최신 업로드가 있다 (#468)
@@ -118,6 +118,10 @@ async def _ask(
         return_value=MagicMock(
             fs_document_id="documents/d", fs_store_id=USER_STORE
         )
+    )
+    # 2패스 근거 청크가 있을 때 읽는 활성 평가기준 (#527)
+    db.execute.return_value.scalars = MagicMock(
+        return_value=MagicMock(all=MagicMock(return_value=active_criteria))
     )
     client = MagicMock()
     response = MagicMock()
@@ -136,9 +140,8 @@ async def _ask(
         patch("app.services.qna_service.genai.Client", return_value=client),
         patch("app.services.qna_service.FileSearchService") as fs_cls,
         patch(
-            "app.services.criteria_context_service."
-            "build_criteria_context_or_notice",
-            new=AsyncMock(return_value=(criteria_result, None)),
+            "app.services.criteria_context_service.criteria_sync_notice",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "app.services.criteria_vector_service."
@@ -283,13 +286,14 @@ async def test_evaluation_falls_back_to_dual_tools_when_pass1_raises():
 
 # --- #206: 출처는 DB 표시명만, 응답·저장 citations에 내부 식별자 없음 ---
 
-CRITERIA_RESULT = {
-    "context_text": "",
-    "criteria_ids": [3],
-    "criteria_metadata": [
-        {"id": 3, "title": "2022 개정 평가기준", "file_path": "/srv/c/a.pdf"},
-    ],
-}
+ACTIVE_CRITERIA = [
+    SimpleNamespace(
+        id=3,
+        title="2022 개정 평가기준.pdf",
+        display_alias="2022 개정 평가기준",
+        file_path="/srv/c/a.pdf",
+    )
+]
 API_LEAK_MARKERS = ("fileSearchStores/", '"uri"', "file_path", "document_name")
 
 
@@ -306,7 +310,7 @@ async def test_ask_result_has_sources_and_no_internal_ids():
         "관찰 평가를 보완하세요.",
         lesson_text="평가기준(상·중·하) 방법: 관찰",
         pass2_title="2022_.pdf",
-        criteria_result=CRITERIA_RESULT,
+        active_criteria=ACTIVE_CRITERIA,
     )
     assert result["sources"] == ["2022 개정 평가기준", SESSION_TITLE]
     assert _titles(result["citations"]) == ["2022_.pdf", "lesson.pdf"]

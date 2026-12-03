@@ -228,51 +228,24 @@ class QnAService:
                 session_id, limit=5
             )
 
-            # 평가 기준 컨텍스트 검색
+            # 평가기준 동기화 상태 확인 (#469). 사전 검색은 하지 않는다 (#527)
             from app.repositories.app_state_repository import AppStateRepository
             from app.services.criteria_context_service import (
-                CriteriaContextService,
-                build_criteria_context_or_notice,
+                criteria_candidates,
+                criteria_for_chunk_titles,
+                criteria_sync_notice,
             )
 
-            criteria_service = CriteriaContextService(db=self.db)
             app_state_repo = AppStateRepository(db=self.db)
 
-            criteria_context = ""
-            criteria_ids = []
             criteria_metadata = []
             criteria_notice = None
             try:
-                criteria_result, criteria_notice = (
-                    await build_criteria_context_or_notice(
-                        app_state_repo=app_state_repo,
-                        criteria_context_service=criteria_service,
-                        question=question,
-                    )
-                )
-
-                if criteria_result:
-                    context_text = criteria_result.get("context_text", "")
-                    criteria_ids = criteria_result.get("criteria_ids", [])
-                    criteria_metadata = criteria_result.get(
-                        "criteria_metadata", []
-                    )
-
-                    if context_text:
-                        # Vector Search 참고 자료만 포함 (시스템 규칙은 prompt.md에 있음)
-                        criteria_context = (
-                            "\n\n### [참고 자료: Vector Search로 검색된 평가기준 컨텍스트]\n\n"
-                            "아래는 질문과 관련하여 미리 검색된 평가기준 내용입니다. "
-                            "평가/분석 요청 시에만 참고하세요.\n\n"
-                            + context_text
-                        )
-                        logger.info(
-                            f"평가 기준 컨텍스트 추가: "
-                            f"{len(criteria_ids)}개 평가기준"
-                        )
+                criteria_notice = await criteria_sync_notice(app_state_repo)
             except Exception as e:
                 logger.warning(
-                    "평가 기준 검색 중 오류 (무시): %s", safe_error_text(e)
+                    "평가기준 동기화 상태 확인 중 오류 (무시): %s",
+                    safe_error_text(e),
                 )
 
             # 질문 유형 분석 및 메타데이터 필터 결정
@@ -284,6 +257,7 @@ class QnAService:
             is_evaluation = question_analysis["question_type"] == "evaluation"
 
             active_rubric_filter = None
+            rubric_candidates = []
             if is_evaluation and not criteria_notice:
                 from app.services.criteria_vector_service import (
                     CriteriaVectorService,
@@ -309,6 +283,14 @@ class QnAService:
                     await _mark_criteria_filter_needs_resync(app_state_repo, e)
                 if not criteria_notice and not active_rubric_filter:
                     criteria_notice = "활성 평가기준이 없습니다."
+                if active_rubric_filter:
+                    # 출처 후보는 2패스 전에 읽어 둔다: 응답 뒤 삭제·이름 변경이 출처를 바꾸지 않게 (#527)
+                    rubric_candidates = await criteria_candidates(
+                        self.db,
+                        CriteriaVectorService.stable_ids_in_filter(
+                            active_rubric_filter
+                        ),
+                    )
 
             logger.info(
                 f"질문 분석 완료\n"
@@ -385,11 +367,10 @@ class QnAService:
                         f"Q: {conv.get('question', '')}\nA: {past}\n"
                     )
 
-            # Contents 구성: Store 역할 명시 + 평가기준 컨텍스트 + 히스토리 + 질문
+            # Contents 구성: Store 역할 명시 + 평가기준 안내 + 히스토리 + 질문
             notice_text = f"\n\n[{criteria_notice}]" if criteria_notice else ""
             contents = (
                 f"{store_role_prompt}"
-                f"{criteria_context}"
                 f"{notice_text}"
                 f"{history_context}"
                 f"\n\n**질문:** {question}"
@@ -503,10 +484,21 @@ class QnAService:
                 citations = self._extract_citations(grounding)
 
             if two_pass:
+                pass2_titles = _chunk_titles(citations)
+                usage = getattr(response, "usage_metadata", None)
                 logger.info(
-                    "QnA 2패스 grounding titles: %s",
-                    _chunk_titles(citations),
+                    "QnA 2패스 grounding titles: %s grounding_chunks=%d "
+                    "tool_tokens=%s",
+                    pass2_titles,
+                    len(pass2_titles),
+                    getattr(usage, "tool_use_prompt_token_count", None),
                 )
+                # 평가기준 도구만 준 호출의 청크만 평가기준 것이다.
+                # 이중 도구 폴백의 청크는 어느 스토어 것인지 가를 수 없다 (#527)
+                if lesson_text and pass2_titles:
+                    criteria_metadata = criteria_for_chunk_titles(
+                        rubric_candidates, pass2_titles
+                    )
             # 1패스 청크는 뒤에 붙인다: 앞에 넣으면 grounding_supports
             # 의 chunk 인덱스가 어긋난다
             pass1_chunks = (pass1_citations or {}).get("grounding_chunks")
@@ -543,7 +535,7 @@ class QnAService:
                 answer=answer,
                 model_name=self.qna_model_name,
                 citations=extended_citations,
-                used_criteria_ids=criteria_ids,
+                used_criteria_ids=[c["id"] for c in criteria_metadata],
             )
 
             logger.info(

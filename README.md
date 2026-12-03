@@ -279,54 +279,28 @@ PRs welcome! 이슈를 먼저 생성해주세요.
 
 ## QnA 시스템 아키텍처
 
-### 이중 검색 시스템 (Dual Search System)
+### QnA 검색 흐름
 
-QnA 서비스는 Vector Search와 File Search를 결합한 이중 검색 시스템을 사용합니다.
+QnA 서비스는 Gemini File Search 스토어 두 종류를 씁니다.
 
-#### 검색 시스템 구성
-
-1. **Vector Search (평가기준 벡터 검색)**
-   - 역할: 평가기준 관련 컨텍스트를 참고 자료로 제공
-   - 구현: CriteriaVectorService
-   - 출력: 프롬프트의 "참고 자료" 섹션
-
-2. **File Search (문서 검색)**
-   - 역할: 평가기준 문서 + 사용자 업로드 문서 검색
-   - 구현: Gemini File Search API
-   - 검색 대상:
-     - `rubricstore`: 평가기준 문서 (모든 사용자 공유)
-     - `user{id}store`: 사용자별 업로드 문서
-
-#### 검색 흐름
+- `rubricstore`: 평가기준 문서 (모든 사용자 공유, 활성 기준만 검색)
+- `user{id}store`: 사용자별 업로드 지도안
 
 ```
 사용자 질문
     │
-    ├─→ Vector Search
-    │   └─→ 평가기준 벡터 검색 → 참고 자료
+    ├─ 일반 질문 ───→ user{id}store 검색 → 답변 (호출 1회)
     │
-    └─→ File Search
-        ├─→ rubricstore (평가기준 원본)
-        └─→ user{id}store (사용자 문서)
-            └─→ 문서 기반 답변
-
-최종 답변 = Vector Search 컨텍스트 + File Search 결과
+    └─ 평가성 질문 ─→ 1패스: user{id}store 에서 지도안 원문 추출
+                      2패스: 지도안 원문 + rubricstore 검색 → 답변
 ```
 
-#### 주요 특징
-
-- **Vector Search와 rubricstore의 관계**: 
-  - Vector Search는 rubricstore 데이터를 벡터화하여 검색
-  - File Search는 rubricstore 원본 문서를 직접 참조
-  - 두 방식 모두 동일한 평가기준 데이터 활용
-
-- **사용자별 문서 격리**: 
-  - 각 사용자는 독립적인 File Search Store 보유
-  - 평가기준은 모든 사용자가 공유
+- 평가기준을 쓸 수 없으면(동기화 필요, 활성 기준 없음) 평가성 질문도 지도안만 검색하고 안내 문구를 함께 돌려줍니다.
+- "참고 문서"의 평가기준 이름은 2패스가 평가기준 근거를 실제로 돌려준 답에만 붙습니다.
 
 #### 관련 서비스
 
-- `QnAService`: 이중 검색 시스템 통합 관리
-- `CriteriaContextService`: Vector Search 처리
-- `CriteriaVectorService`: 평가기준 벡터 검색
+- `QnAService`: 질문 유형 판정, 1·2패스 호출, 출처 정리
+- `criteria_context_service`: 평가기준 동기화 상태 안내, 2패스 근거 청크의 평가기준 찾기
+- `CriteriaVectorService`: 평가기준 업로드·삭제, 활성 기준 필터
 - `FileSearchService`: File Search Store 관리
