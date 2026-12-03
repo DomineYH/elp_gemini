@@ -84,8 +84,6 @@ def verify_prompt_file_exists() -> bool:
         # 프롬프트 타입 확인
         if "# qna" in content.lower():
             print("   ✓ QnA 프롬프트 존재")
-        if "# evaluation" in content.lower():
-            print("   ✓ Evaluation 프롬프트 존재")
 
         return True
     except Exception as e:

@@ -15,6 +15,7 @@
    git fetch origin
    git log --oneline HEAD..origin/main
    git diff --stat HEAD..origin/main -- app/config.py app/migrations app/models pyproject.toml uv.lock .env.example
+   git show origin/main:update.md   # 새 버전의 버전별 메모를 pull 전에 먼저 읽는다
    ```
    | 바뀐 파일 | 해야 할 일 |
    |---|---|
@@ -120,10 +121,24 @@ ls -d data/*.bak-"$TS"   # DB 사본과 (그림이 있으면) 그림 사본이 �
   ```bash
   ls -ld data/analys 2>/dev/null || echo "data/analys 없음"
   find data/analys -type f -name '*.md' -printf '%TY-%Tm-%Td %TH:%TM %p\n' 2>/dev/null | sort
+  # 접근 로그: 상태 코드별 건수
   zgrep -hE '"(GET|POST) /(api/evaluations|eval/)' /var/log/nginx/access.log* | awk '{print $9}' | sort | uniq -c
+  # 호출자별 건수: 건수, 상태 코드, IP, User-Agent
+  zgrep -hE '"(GET|POST) /(api/evaluations|eval/)' /var/log/nginx/access.log* | awk -F'"' '{split($1,a," "); split($3,s," "); print s[1], a[1], $6}' | sort | uniq -c | sort -rn
+  # 최근 일치 원문 20줄
+  zgrep -hE '"(GET|POST) /(api/evaluations|eval/)' /var/log/nginx/access.log* | LC_ALL=C sort -s -t ' ' -k4.9,4.12n -k4.5,4.7M -k4.2,4.3n -k4.14,4.21 | tail -n 20
   ```
   - `data/analys`가 있으면 안의 `.md`를 한 번 본 뒤 폴더째 지웁니다(`rm -r data/analys`). 새 코드는 이 폴더를 읽지도 만들지도 않습니다. git이 무시하는 폴더가 아니라서 남아 있으면 `git status`에 추적 안 하는 파일로 보입니다.
-  - 접근 로그에 200·201이 있으면 이 경로를 직접 부르던 사람이 있는 것입니다. 업데이트 뒤에는 404가 되므로 대시보드의 지도안 분석을 쓰도록 알립니다. 401뿐이면 사용이 아닙니다.
+  - 접근 로그는 상태 코드로 읽습니다. 업데이트 뒤에는 모두 404가 되므로 pull 전의 줄만 봅니다.
+
+    | 상태 코드 | 뜻 |
+    |---|---|
+    | 200·201 | 이 경로를 실제로 쓴 것입니다 |
+    | 400·422·500, `/api/evaluations/<파일명>`의 404 | 로그인한 사람이 쓰려다 실패한 것입니다. 쓴 것과 같게 봅니다 |
+    | 401·302 | 로그인 없이 온 요청입니다. 사용이 아닙니다 |
+    | `/eval/…`의 404, 405 | 원래 없던 주소입니다. 사용이 아닙니다 |
+  - 위 두 줄에 해당하는 것이 있으면 둘째 명령에서 IP와 User-Agent를, 셋째 명령의 원문에서 시각과 주소를 대조해 누구인지 찾습니다. 성공한 호출은 `data/analys/<사용자 id>/` 폴더로도 남습니다. 업데이트 뒤에는 404가 되므로 대시보드의 지도안 분석을 쓰도록 알립니다.
+  - 로그 경로가 다르면 바꿉니다. 명령은 nginx 기본(combined) 형식 기준이고, 셋째 명령은 요청 시각(`[02/Dec/2026:10:11:12 +0900]`)으로 정렬하므로 서버의 로그가 한 시간대로 적혀 있어야 합니다(시간대 부분은 비교하지 않습니다). 읽기 권한이 없으면 각 명령 맨 앞의 `zgrep`을 `sudo zgrep`으로 바꿉니다. `sudo`는 바로 뒤 명령에만 적용되며, 파이프 뒤의 `awk`·`sort`에는 필요 없습니다.
 - **`prompt/prompt.md`가 바뀝니다**(`## evaluation` 절 삭제). 관리자 프롬프트 화면에서 프롬프트를 고친 적이 있으면 1-1의 `git status`에 이 파일이 수정으로 나오고 pull이 멈춥니다. 고친 내용을 어떻게 할지 먼저 정합니다.
 - **업데이트 뒤:** 관리자 프롬프트 화면에 "평가" 카드가 없고 나머지 유형은 그대로입니다.
 - **되돌리기:** 코드만 되돌리면 됩니다. 지운 `data/analys`는 되돌아오지 않습니다.
