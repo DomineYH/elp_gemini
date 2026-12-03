@@ -91,21 +91,6 @@ async def test_qna_ask_question_does_not_block_loop():
 
 
 @pytest.mark.asyncio
-async def test_search_in_store_does_not_block_loop():
-    service = FileSearchService.__new__(FileSearchService)
-    service.client = Mock()
-    service.client.models.generate_content = Mock(side_effect=_slow_response)
-    service._extract_citations = Mock(return_value=[])
-
-    result, ticks = await _ticks_while(
-        service.search_in_store("q", "fileSearchStores/u1")
-    )
-
-    assert result["response_text"] == "답변"
-    assert ticks >= 5
-
-
-@pytest.mark.asyncio
 async def test_upload_document_store_lookup_does_not_block_loop(tmp_path):
     service = FileSearchService.__new__(FileSearchService)
     service.client = Mock()

@@ -13,7 +13,6 @@ from app.services.file_search_service import (
     _MANIFEST_PAYLOAD_CHUNK_SIZE,
     FileSearchService,
 )
-from app.utils.gemini_retry import safe_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -105,76 +104,6 @@ class CriteriaVectorService:
         )
         logger.info(f"평가기준 삭제 완료: {document_id}")
         return True
-
-    async def search_criteria(
-        self,
-        query: str,
-        model: str = None,
-        temperature: float = 0.7,
-    ) -> Dict[str, Any]:
-        """
-        평가기준에서 관련 내용 검색
-
-        Args:
-            query: 검색 쿼리
-            model: 사용할 모델 (None이면 settings.GEMINI_QNA_MODEL 사용)
-            temperature: 생성 온도
-
-        Returns:
-            response_text: 생성된 답변
-            citations: 인용 정보
-            sources_count: 참조 소스 개수
-        """
-        try:
-            if model is None:
-                model = settings.GEMINI_QNA_MODEL
-
-            client = self.file_search_service.client
-            store = None
-
-            stores = await asyncio.to_thread(
-                lambda: list(client.file_search_stores.list())
-            )
-            for s in stores:
-                if s.display_name == self.store_name:
-                    store = s
-                    break
-
-            if not store:
-                raise ValueError(
-                    f"평가기준 Store를 찾을 수 없습니다: " f"{self.store_name}"
-                )
-
-            metadata_filter = await self.active_stable_id_filter(
-                client=client,
-                store_display_name=self.store_name,
-            )
-            if not metadata_filter:
-                logger.info("활성 평가기준 없음 — 검색 생략")
-                return {
-                    "response_text": "",
-                    "citations": [],
-                    "sources_count": 0,
-                }
-
-            # 검색 수행
-            result = await self.file_search_service.search_in_store(
-                query=query,
-                store_name=store.name,
-                model=model,
-                metadata_filter=metadata_filter,
-                temperature=temperature,
-            )
-
-            logger.info(
-                f"평가기준 검색 완료: {query[:50]}..., "
-                f"sources={result['sources_count']}"
-            )
-
-            return result
-        except Exception as e:
-            logger.error("평가기준 검색 실패: %s", safe_error_text(e))
-            raise
 
     @staticmethod
     async def active_stable_id_filter(

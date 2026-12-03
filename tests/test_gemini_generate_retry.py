@@ -1,4 +1,4 @@
-"""QnA·평가·File Search의 generate_content만 일시 오류에 다시 부른다 (#372)"""
+"""QnA의 generate_content만 일시 오류에 다시 부른다 (#372)"""
 
 import time
 from collections import Counter

@@ -11,7 +11,7 @@ import re
 import tempfile
 import unicodedata
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -489,74 +489,6 @@ class FileSearchService:
                 type(e).__name__,
             )
 
-    async def search_in_store(
-        self,
-        query: str,
-        store_name: str,
-        model: str = None,
-        metadata_filter: Optional[str] = None,
-        temperature: float = 0.7,
-    ) -> Dict[str, Any]:
-        """
-        File Search Store에서 문서 검색 및 답변 생성
-
-        Args:
-            query: 검색 쿼리
-            store_name: 스토어 이름 (예: fileSearchStores/xxxxx)
-            model: 사용할 모델 (None이면 settings.GEMINI_QNA_MODEL 사용)
-            metadata_filter: 메타데이터 필터 (예: 'type="criteria"')
-            temperature: 생성 온도
-
-        Returns:
-            response_text: 생성된 답변
-            citations: 인용 정보
-            sources_count: 참조 소스 개수
-        """
-        try:
-            if model is None:
-                model = settings.GEMINI_QNA_MODEL
-
-            file_search_config = {"file_search_store_names": [store_name]}
-            if metadata_filter:
-                file_search_config["metadata_filter"] = metadata_filter
-
-            # Generate Content 요청
-            response = await asyncio.to_thread(
-                retry_on_resource_exhausted()(
-                    self.client.models.generate_content
-                ),
-                model=model,
-                contents=query,
-                config=types.GenerateContentConfig(
-                    tools=[
-                        types.Tool(
-                            file_search=types.FileSearch(**file_search_config)
-                        )
-                    ],
-                    temperature=temperature,
-                ),
-            )
-
-            # 응답 텍스트 추출
-            response_text = response.text if response.text else ""
-
-            # Citation 정보 추출
-            citations = self._extract_citations(response)
-
-            logger.info(
-                f"검색 완료: query={query[:50]}..., "
-                f"sources={len(citations)}"
-            )
-
-            return {
-                "response_text": response_text,
-                "citations": citations,
-                "sources_count": len(citations),
-            }
-        except Exception as e:
-            logger.error("검색 실패: %s", safe_error_text(e))
-            raise
-
     async def get_or_create_store(self, store_name: str) -> tuple[str, bool]:
         """스토어를 찾거나 생성하여 (store_id, created) 반환."""
         safe_name = _sanitize_display_name(store_name)
@@ -659,71 +591,3 @@ class FileSearchService:
                     os.unlink(tmp_path)
                 except OSError:
                     pass
-
-    def _extract_citations(self, response) -> list[Dict[str, Any]]:
-        """
-        응답에서 Citation 정보 추출
-
-        Args:
-            response: Gemini API 응답
-
-        Returns:
-            Citation 정보 리스트
-        """
-        citations = []
-
-        try:
-            if (
-                response.candidates
-                and response.candidates[0].grounding_metadata
-            ):
-                grounding = response.candidates[0].grounding_metadata
-
-                # Grounding chunks 처리
-                if hasattr(grounding, "grounding_chunks"):
-                    for chunk in grounding.grounding_chunks:
-                        citation_info = {
-                            "source": None,
-                            "title": None,
-                            "uri": None,
-                        }
-
-                        # Web source 처리
-                        if hasattr(chunk, "web") and chunk.web:
-                            citation_info["source"] = "web"
-                            citation_info["uri"] = (
-                                chunk.web.uri
-                                if hasattr(chunk.web, "uri")
-                                else None
-                            )
-                            citation_info["title"] = (
-                                chunk.web.title
-                                if hasattr(chunk.web, "title")
-                                else None
-                            )
-
-                        # Retrieved context (File Search) 처리
-                        elif (
-                            hasattr(chunk, "retrieved_context")
-                            and chunk.retrieved_context
-                        ):
-                            citation_info["source"] = "file_search"
-                            citation_info["uri"] = (
-                                chunk.retrieved_context.uri
-                                if hasattr(chunk.retrieved_context, "uri")
-                                else None
-                            )
-                            citation_info["title"] = (
-                                chunk.retrieved_context.title
-                                if hasattr(chunk.retrieved_context, "title")
-                                else None
-                            )
-
-                        citations.append(citation_info)
-
-                logger.debug(f"추출된 citations: {len(citations)}개")
-
-        except Exception as e:
-            logger.warning(f"Citation 추출 실패: {str(e)}")
-
-        return citations

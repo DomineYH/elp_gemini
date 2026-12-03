@@ -817,11 +817,6 @@ async def env465(tmp_path, monkeypatch):
         patch.object(ReportStorageService, "save_report", fake_save),
         patch.object(
             CriteriaVectorService,
-            "search_criteria",
-            _scoped("context", CriteriaVectorService.search_criteria),
-        ),
-        patch.object(
-            CriteriaVectorService,
             "active_stable_id_filter",
             staticmethod(
                 _scoped("active", CriteriaVectorService.active_stable_id_filter)

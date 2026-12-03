@@ -114,10 +114,6 @@ ALLOWED = {
     + PARSING
     + " (#485 에서 그대로 둠)",
     (
-        "app/services/file_search_service.py",
-        "FileSearchService._extract_citations",
-    ): PARSING,
-    (
         "app/services/file_validator.py",
         "FileValidator.validate_file",
     ): "PDF "
