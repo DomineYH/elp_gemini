@@ -30,8 +30,6 @@ from app.schemas.sessions import (
     AskQuestionResponse,
     ChatHistoryResponse,
     ChatMessageResponse,
-    CreateSessionRequest,
-    CreateSessionResponse,
     UserSessionItem,
     UserSessionListResponse,
 )
@@ -119,167 +117,6 @@ async def _session_segment_label_for_user(
     if nickname in SESSION_USER_TYPE_LABELS:
         return nickname
     return UNPROFILED_USER_TYPE
-
-
-@router.post(
-    "/sessions",
-    response_model=CreateSessionResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="QnA 세션 생성",
-    description="지도안 기반 QnA 세션을 생성합니다.",
-)
-async def create_session(
-    request: CreateSessionRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    QnA 세션 생성
-
-    Args:
-        request: 세션 생성 요청
-        current_user: 현재 로그인한 사용자
-        db: 데이터베이스 세션
-
-    Returns:
-        생성된 세션 정보
-
-    Raises:
-        HTTPException: 세션 생성 실패
-    """
-    try:
-        from app.services.qna_service import QnAService
-
-        qna_service = QnAService(db)
-
-        session_segment = await _session_segment_label_for_user(
-            db, current_user
-        )
-
-        # 세션 생성 (title에 지도안 파일명, user_type에 세션 세그먼트 저장)
-        session = await qna_service.create_session(
-            user_id=_model_int(current_user.id),
-            title=request.lessonplan_filename,
-            user_type=session_segment,
-        )
-        await db.commit()
-
-        logger.info(
-            f"QnA 세션 생성: "
-            f"session_id={session.id}, "
-            f"user={_model_str(current_user.username)}, "
-            f"file={request.lessonplan_filename}"
-        )
-
-        return CreateSessionResponse(
-            session_id=_model_int(session.id),
-            user_id=_model_int(session.user_id),
-            lessonplan_filename=request.lessonplan_filename,
-            created_at=_model_datetime(session.created_at),
-        )
-
-    except Exception as e:
-        await db.rollback()
-        logger.error(
-            "QnA 세션 생성 실패: %s",
-            safe_error_text(e),
-            exc_info=safe_exc_info(e),
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="세션 생성 중 오류가 발생했습니다.",
-        )
-
-
-@router.post(
-    "/sessions/{session_id}/ask",
-    response_model=AskQuestionResponse,
-    summary="질문하기",
-    description="세션에서 질문을 하고 답변을 받습니다.",
-)
-async def ask_question(
-    session_id: int,
-    request: AskQuestionRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    질문하기
-
-    Args:
-        session_id: 세션 ID
-        request: 질문 요청
-        current_user: 현재 로그인한 사용자
-        db: 데이터베이스 세션
-
-    Returns:
-        답변 정보
-
-    Raises:
-        HTTPException: 세션 없음 또는 답변 생성 실패
-    """
-    try:
-        from app.services.qna_service import QnAService
-
-        qna_service = QnAService(db)
-
-        # 질문 처리
-        result = await qna_service.ask_question(
-            session_id=session_id,
-            question=request.question,
-            user_id=_model_int(current_user.id),
-            username=_model_str(current_user.username),
-        )
-        await db.commit()
-
-        logger.info(
-            f"QnA 질문 처리: "
-            f"session_id={session_id}, "
-            f"user={_model_str(current_user.username)}"
-        )
-
-        return AskQuestionResponse(
-            session_id=session_id,
-            question=result["question"],
-            answer=result["answer"],
-            latency_ms=result.get("latency_ms"),
-            citations=result.get("citations"),
-            sources=result.get("sources", []),
-            criteria_notice=result.get("criteria_notice"),
-        )
-
-    except httpx.TimeoutException as e:
-        await db.rollback()
-        logger.error("QnA 질문 처리 타임아웃: %s", safe_error_text(e))
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail=GEMINI_TIMEOUT_DETAIL,
-        )
-    except ValueError as e:
-        await db.rollback()
-        # ValueError 인 SDK 오류(UnknownApiResponseError)는 종류만 나간다 (#494)
-        logger.warning(
-            "QnA 질문 처리 실패 (잘못된 요청): %s", safe_error_text(e)
-        )
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=safe_error_text(e)
-        )
-    except GEMINI_BUSY_ERRORS as e:
-        # 잠시 뒤 다시 하면 되는 일이다. 종류만 한 줄 남긴다 (#496)
-        await db.rollback()
-        logger.warning("QnA 질문 처리 일시 실패: %s", type(e).__name__)
-        raise _gemini_busy_http(e)
-    except Exception as e:
-        await db.rollback()
-        logger.error(
-            "QnA 질문 처리 실패: %s",
-            safe_error_text(e),
-            exc_info=safe_exc_info(e),
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="질문 처리 중 오류가 발생했습니다.",
-        )
 
 
 @router.get(
@@ -524,6 +361,14 @@ async def chat_with_document(
     Returns:
         답변 정보
     """
+    # 지운 옛 주소(POST /sessions, /sessions/{id}/ask)가 :path 에 걸려
+    # 문서 대화로 처리되지 않게 한다 (#542)
+    if document_id == "sessions" or document_id.startswith("sessions/"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="지원하지 않는 주소입니다.",
+        )
+
     from app.services.qna_service import (
         QnAIndexMissing,
         QnAService,

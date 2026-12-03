@@ -299,3 +299,31 @@ async def test_unparsable_sdk_response_stays_out_of_response_and_log(
     assert "UnknownApiResponseError" in caplog.text
     assert MARK not in caplog.text
     assert "Traceback" not in caplog.text
+
+
+# --- 지운 옛 주소는 문서 대화로 처리되지 않는다 (#542) ------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path, body, status",
+    [
+        # 옛 세션 생성 본문은 question 이 없어 본문 검증에서 먼저 걸린다
+        ("sessions", {"lessonplan_filename": "x.pdf"}, 422),
+        ("sessions", {"question": "질문"}, 404),
+        ("sessions/1/ask", {"question": "질문"}, 404),
+    ],
+)
+async def test_removed_session_routes_are_rejected(
+    client, user, path, body, status
+):
+    session_id = await _session_with_history(user)
+    asked = AsyncMock()
+    with patch("app.services.qna_service.QnAService.ask_question", asked):
+        response = await client.post(f"/api/qna/{path}", json=body)
+
+    assert response.status_code == status, response.text
+    if status == 404:
+        assert response.json() == {"detail": "지원하지 않는 주소입니다."}
+    asked.assert_not_awaited()
+    await _assert_kept(session_id)
