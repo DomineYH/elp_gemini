@@ -23,8 +23,6 @@
                         <div class="flex items-center space-x-2 mb-1">
                             {% if prompt.type == 'qna' %}
                             <span class="px-2 py-0.5 bg-blue-100 text-blue-800 rounded text-xs font-medium">QnA</span>
-                            {% elif prompt.type == 'evaluation' %}
-                            <span class="px-2 py-0.5 bg-green-100 text-green-800 rounded text-xs font-medium">평가</span>
                             {% elif prompt.type == 'lesson_analysis' %}
                             <span class="px-2 py-0.5 bg-purple-100 text-purple-800 rounded text-xs font-medium">수업분석</span>
                             {% else %}
@@ -55,7 +53,7 @@
         <form id="createForm">
             <div class="mb-4">
                 <label class="block text-sm font-medium mb-1">타입</label>
-                <input type="text" id="promptType" class="w-full px-3 py-2 border rounded-md" placeholder="예: qna, evaluation, custom_type" required>
+                <input type="text" id="promptType" class="w-full px-3 py-2 border rounded-md" placeholder="예: qna, lesson_analysis, custom_type" required>
             </div>
             <div class="mb-4">
                 <label class="block text-sm font-medium mb-1">프롬프트 내용</label>
